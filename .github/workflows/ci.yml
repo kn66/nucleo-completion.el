@@ -77,4 +77,12 @@ jobs:
         run: emacs -Q --batch -L . --eval '(when (check-declare-file "nucleo-completion.el") (kill-emacs 1))'
 
       - name: Run ERT
-        run: emacs -Q --batch -L . -L target/release -L test -l test/nucleo-completion-tests.el -f ert-run-tests-batch-and-exit
+        run: |
+          emacs -Q --batch -L . -L target/release -L test \
+            -l test/nucleo-completion-tests.el \
+            --eval '(unless (featurep (quote nucleo-completion-module)) (error "Rust module did not load"))' \
+            -f ert-run-tests-batch-and-exit
+
+      - name: Test release publication
+        if: matrix.emacs == 'distro'
+        run: python3 -m unittest discover -s test -p 'publish_modules_tests.py'

@@ -511,7 +511,8 @@ loading the package.
 #+end_src
 
 Isearch expands readings for buffer text.  It uses literal matching if the
-module is missing or lacks Isearch support.  For a source checkout, run
+module is missing, has an incompatible version, or lacks Isearch support.
+For a source checkout, run
 ~cargo build --release~ and restart Emacs to load the updated module.
 
 ** Regexp Expanders
