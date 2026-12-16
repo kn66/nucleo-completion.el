@@ -4,7 +4,7 @@
 
 ;; Author: Nobu <https://github.com/kn66>
 ;; Assisted-by: OpenAI Codex:gpt-5
-;; Version: 0.1.20
+;; Version: 0.1.21
 ;; Package-Requires: ((emacs "29.1"))
 ;; Keywords: matching, convenience
 ;; URL: https://github.com/kn66/nucleo-completion.el
@@ -24,10 +24,10 @@
 ;;; Code:
 
 (require 'cl-lib)
-(require 'isearch)
 (require 'subr-x)
 
 (declare-function completion--merge-suffix "minibuffer")
+(declare-function completion-pcm--filename-try-filter "minibuffer" (all))
 (declare-function nucleo-completion-candidates
                   "ext:nucleo-completion-module"
                   (pattern candidates ignore-case sort-ties-by-length
@@ -53,8 +53,6 @@
                   "ext:nucleo-completion-module")
 (declare-function nucleo-completion-migemo-regexp
                   "ext:nucleo-completion-module" (term))
-(declare-function nucleo-completion-isearch-regexp
-                  "ext:nucleo-completion-module" (language term))
 (declare-function nucleo-completion-migemo-load-dictionary
                   "ext:nucleo-completion-module" (path))
 (declare-function nucleo-completion-migemo-matcher
@@ -72,23 +70,14 @@
                   "ext:nucleo-completion-module" (matchers text ignore-case))
 (declare-function nucleo-completion-language-match-priority
                   "ext:nucleo-completion-module" (matchers text ignore-case))
-(declare-function mm-destroy-parts "mm-decode")
-(declare-function mm-dissect-buffer "mm-decode")
-(declare-function mm-save-part-to-file "mm-decode")
-(declare-function url-retrieve-synchronously "url")
-(defvar mm-attachment-file-modes)
 (defvar completion-flex-nospace)
-(defvar completion-lazy-hilit nil
-  "Non-nil when completion UIs request lazy candidate highlighting.")
+(defvar completion-lazy-hilit)
 (defvar completion-lazy-hilit-fn)
 (defvar completion-regexp-list)
 (defvar corfu-history)
 (defvar corfu-history-mode)
 (defvar minibuffer-default)
 (defvar minibuffer-history-variable)
-(defvar url-http-codes)
-(defvar url-http-response-status)
-
 (defgroup nucleo-completion nil
   "Nucleo-backed fuzzy completion style."
   :group 'minibuffer)
@@ -129,6 +118,7 @@ the first letter of each pinyin syllable.  For example, `zggs' can
 find 中国公司.  Full pinyin matches have higher priority within
 the same group of language-only results."
   :type 'boolean
+  :safe #'booleanp
   :group 'nucleo-completion)
 
 (defcustom nucleo-completion-migemo-dictionary-files nil
@@ -217,6 +207,7 @@ module, this only affects candidates with the same Nucleo score.
 In the Emacs Lisp fallback, all matches are treated as
 equal-scoring."
   :type 'boolean
+  :safe #'booleanp
   :group 'nucleo-completion)
 
 (defcustom nucleo-completion-sort-ties-alphabetically nil
@@ -227,6 +218,7 @@ module, this only affects candidates with the same Nucleo score.
 In the Emacs Lisp fallback, all matches are treated as
 equal-scoring."
   :type 'boolean
+  :safe #'booleanp
   :group 'nucleo-completion)
 
 (defcustom nucleo-completion-highlight-score-bands nil
@@ -235,15 +227,20 @@ When non-nil, candidates with exact word matches or scores close to
 the best score use `nucleo-completion-high-score-face'.  Other
 scored candidates use `nucleo-completion-low-score-face'."
   :type 'boolean
+  :safe #'booleanp
   :group 'nucleo-completion)
 
 (defcustom nucleo-completion-high-score-ratio 0.85
   "Minimum ratio to the best score for high-score candidate highlighting.
+Use a number between 0 and 1, inclusive.
 For example, 0.85 means candidates whose score is at least 85% of
 the best score are highlighted with
 `nucleo-completion-high-score-face'.  Exact word matches are always
 treated as high-scoring candidates."
-  :type '(number :tag "Ratio")
+  :type '(restricted-sexp
+          :tag "Ratio (0 to 1)"
+          :match-alternatives ((lambda (value)
+                                 (and (numberp value) (<= 0 value 1)))))
   :group 'nucleo-completion)
 
 (defcustom nucleo-completion-high-score-emphasis '(bold underline)
@@ -255,15 +252,23 @@ This option only affects high-score candidates when
               (const :tag "Underline" underline))
   :group 'nucleo-completion)
 
+(defcustom nucleo-completion-module-file nil
+  "Rust dynamic module file to load instead of searching automatically.
+Set this before loading `nucleo-completion'.  When non-nil, Emacs
+tries only this file, reports failures and skips installation prompts.
+Restart Emacs to switch an already loaded module."
+  :type '(choice (const :tag "Search automatically" nil) file)
+  :group 'nucleo-completion)
+
 (defcustom nucleo-completion-report-module-load-errors nil
-  "Whether to report dynamic module load failures with `message'.
+  "Whether to report automatic module search failures with `message'.
 Load failures are always saved in
 `nucleo-completion-module-load-errors'."
   :type 'boolean
   :group 'nucleo-completion)
 
 (defcustom nucleo-completion-module-directory
-  (expand-file-name "nucleo-completion/modules/" user-emacs-directory)
+  (locate-user-emacs-file "nucleo-completion/modules/")
   "Directory where `nucleo-completion-install-module' stores modules."
   :type 'directory
   :group 'nucleo-completion)
@@ -274,7 +279,7 @@ Load failures are always saved in
   :type 'string
   :group 'nucleo-completion)
 
-(defconst nucleo-completion-required-module-version "0.1.20"
+(defconst nucleo-completion-required-module-version "0.1.21"
   "Version of the prebuilt Rust module expected by this package.")
 
 (defcustom nucleo-completion-module-release-tag nil
@@ -317,6 +322,12 @@ never prompts."
 (defvar-local nucleo-completion--lazy-highlight nil
   "Pattern and callback for the minibuffer's lazy result, as (NEEDLE . FUNCTION).")
 
+(defvar nucleo-completion--highlight-callbacks
+  (make-hash-table :test #'eq :weakness 'key)
+  "Nucleo callbacks that may still be installed when unloading.
+A preview can restore an earlier callback.  Weak keys let Emacs
+collect discarded callbacks and their completion caches.")
+
 (defvar-local nucleo-completion--current-prefix ""
   "Prefix corresponding to `nucleo-completion--current-result'.")
 
@@ -328,6 +339,9 @@ never prompts."
 
 (defvar-local nucleo-completion--current-context nil
   "Completion context corresponding to `nucleo-completion--current-result'.")
+
+(defvar-local nucleo-completion--current-top-info nil
+  "Native match data for redisplaying `nucleo-completion--current-result'.")
 
 (defvar nucleo-completion-module-load-errors nil
   "Dynamic module load failures from the last load attempt.
@@ -391,7 +405,7 @@ Compiling the regexps costs more than the Lisp scan for small lists.")
 
 (defun nucleo-completion--nonnegative-integer-or-nil (value)
   "Return VALUE when it is a nonnegative integer, otherwise nil."
-  (when (and (integerp value) (>= value 0))
+  (when (natnump value)
     value))
 
 (defun nucleo-completion--cached (cache key producer)
@@ -401,9 +415,7 @@ When CACHE is not a hash table, call PRODUCER without caching."
       (let ((cached (gethash key cache :missing)))
         (if (not (eq cached :missing))
             cached
-          (let ((value (funcall producer)))
-            (puthash key value cache)
-            value)))
+          (puthash key (funcall producer) cache)))
     (funcall producer)))
 
 (defun nucleo-completion--load-migemo-dictionaries ()
@@ -531,28 +543,23 @@ completed BODY values lets callers distinguish those cases."
     (_ "libnucleo_completion_module.so")))
 
 (defun nucleo-completion--platform-triples ()
-  "Return likely target triples for the current Emacs."
-  (let ((config (or system-configuration "")))
-    (pcase system-type
-      ('darwin
-       (if (string-match-p "\\(?:aarch64\\|arm64\\)" config)
-           '("aarch64-apple-darwin")
-         '("x86_64-apple-darwin")))
-      ('windows-nt
-       (cond
-        ((string-match-p "aarch64\\|arm64" config)
-         '("aarch64-pc-windows-msvc"))
-        ((string-match-p "mingw\\|gnu" config)
-         '("x86_64-pc-windows-gnu" "x86_64-pc-windows-msvc"))
-        (t
-         '("x86_64-pc-windows-msvc" "x86_64-pc-windows-gnu"))))
-      ('gnu/linux
-       (cond
-        ((string-match-p "aarch64\\|arm64" config)
-         '("aarch64-unknown-linux-gnu" "aarch64-unknown-linux-musl"))
-        (t
-         '("x86_64-unknown-linux-gnu" "x86_64-unknown-linux-musl"))))
-      (_ nil))))
+  "Return target triples for this Emacs, or nil for an unknown OS or CPU."
+  (let* ((config (downcase (or system-configuration "")))
+         (cpu (pcase (car (split-string config "-"))
+                ((or "aarch64" "arm64") 'aarch64)
+                ((or "x86_64" "amd64") 'x86_64))))
+    (pcase (cons system-type cpu)
+      ('(darwin . aarch64) '("aarch64-apple-darwin"))
+      ('(darwin . x86_64) '("x86_64-apple-darwin"))
+      ('(windows-nt . aarch64) '("aarch64-pc-windows-msvc"))
+      ('(windows-nt . x86_64)
+       (if (string-match-p "mingw\\|gnu" config)
+           '("x86_64-pc-windows-gnu" "x86_64-pc-windows-msvc")
+         '("x86_64-pc-windows-msvc" "x86_64-pc-windows-gnu")))
+      ('(gnu/linux . aarch64)
+       '("aarch64-unknown-linux-gnu" "aarch64-unknown-linux-musl"))
+      ('(gnu/linux . x86_64)
+       '("x86_64-unknown-linux-gnu" "x86_64-unknown-linux-musl")))))
 
 (defun nucleo-completion--prebuilt-module-directories ()
   "Return prebuilt module directories for the current platform."
@@ -594,10 +601,9 @@ completed BODY values lets callers distinguish those cases."
   "Return the local module install directory for TRIPLE."
   (file-name-as-directory
    (expand-file-name
-    triple
-    (expand-file-name
-     (nucleo-completion--module-release-directory-name)
-     (file-name-as-directory nucleo-completion-module-directory)))))
+    (file-name-concat nucleo-completion-module-directory
+                      (nucleo-completion--module-release-directory-name)
+                      triple))))
 
 (defun nucleo-completion--stale-installed-module-directories ()
   "Return installed module directories for older configured releases."
@@ -761,7 +767,11 @@ call path without a built binary."
 
 (defun nucleo-completion--module-candidates ()
   "Return candidate paths for the Rust dynamic module."
-  (when (nucleo-completion--dynamic-modules-supported-p)
+  (cond
+   ((not (nucleo-completion--dynamic-modules-supported-p)) nil)
+   (nucleo-completion-module-file
+    (list (expand-file-name nucleo-completion-module-file)))
+   (t
     (let* ((library (nucleo-completion--rust-library-name))
            (preferred-directories
             (append
@@ -773,15 +783,15 @@ call path without a built binary."
              library preferred-directories))
            (load-path-files
             (list
-             (locate-library "nucleo-completion-module"
-                             nil (list module-file-suffix))
+             (locate-file "nucleo-completion-module"
+                          load-path (list module-file-suffix))
              (locate-library library)))
            (stale-files
             (nucleo-completion--module-files-in-directories
              library
              (nucleo-completion--stale-installed-module-directories))))
       (delete-dups
-       (delq nil (append preferred-files load-path-files stale-files))))))
+       (delq nil (append preferred-files load-path-files stale-files)))))))
 
 (defun nucleo-completion--highlight-limit ()
   "Return a sanitized value for eager or module highlight limits."
@@ -803,7 +813,8 @@ call path without a built binary."
     (let ((loaded nil))
       (catch 'loaded
         (dolist (file (nucleo-completion--module-candidates))
-          (when (and file (file-readable-p file))
+          ;; Let module-load diagnose a missing or unreadable explicit file.
+          (when (or nucleo-completion-module-file (file-readable-p file))
             (condition-case err
                 (progn
                   (module-load file)
@@ -818,7 +829,8 @@ call path without a built binary."
       (setq nucleo-completion-module-load-errors
             (nreverse nucleo-completion-module-load-errors))
       (when (and (not loaded)
-                 nucleo-completion-report-module-load-errors
+                 (or nucleo-completion-module-file
+                     nucleo-completion-report-module-load-errors)
                  nucleo-completion-module-load-errors)
         (message
          "nucleo-completion: failed to load dynamic module: %s"
@@ -829,117 +841,6 @@ call path without a built binary."
           "; "))))))
 
 (nucleo-completion--load-module)
-
-(defun nucleo-completion--module-asset-extension ()
-  "Return the filename extension for the current platform module asset."
-  (file-name-extension (nucleo-completion--rust-library-name)))
-
-(defun nucleo-completion--module-asset-name (triple)
-  "Return the GitHub Release asset name for TRIPLE."
-  (format "nucleo-completion-module-%s.%s"
-          triple
-          (nucleo-completion--module-asset-extension)))
-
-(defun nucleo-completion--module-release-base-url ()
-  "Return the GitHub Release download base URL."
-  (format "https://github.com/%s/releases/%s"
-          nucleo-completion-module-release-repository
-          (if (nucleo-completion--module-latest-release-p)
-              "latest/download"
-            (concat "download/"
-                    (nucleo-completion--configured-module-release-tag)))))
-
-(defun nucleo-completion--module-asset-url (triple &optional checksum)
-  "Return the GitHub Release URL for TRIPLE.
-When CHECKSUM is non-nil, return the SHA256 checksum asset URL."
-  (concat (nucleo-completion--module-release-base-url)
-          "/"
-          (nucleo-completion--module-asset-name triple)
-          (when checksum ".sha256")))
-
-(defun nucleo-completion--download-file (url file)
-  "Download URL to FILE, replacing FILE if it exists."
-  (require 'url)
-  (require 'mm-decode)
-  (let ((buffer (url-retrieve-synchronously url t t)))
-    (unless buffer
-      (error "Failed to download %s" url))
-    (unwind-protect
-        (with-current-buffer buffer
-          (let ((status (and (boundp 'url-http-response-status)
-                             url-http-response-status)))
-            (unless (or (not status)
-                        (and (>= status 200) (< status 300))
-                        (= status 304))
-              (let ((desc (and (boundp 'url-http-codes)
-                               (nth 2 (assq status url-http-codes)))))
-                (error "Failed to download %s: HTTP %s%s"
-                       url status (if desc (format " %s" desc) "")))))
-          (let ((handle (mm-dissect-buffer t))
-                (mm-attachment-file-modes (default-file-modes)))
-            (unwind-protect
-                (mm-save-part-to-file handle file)
-              (mm-destroy-parts handle))))
-      (when (buffer-live-p buffer)
-        (kill-buffer buffer)))))
-
-(defun nucleo-completion--sha256-from-file (file)
-  "Return the first SHA256 digest found in FILE."
-  (with-temp-buffer
-    (insert-file-contents file)
-    (goto-char (point-min))
-    (unless (re-search-forward "\\b[0-9a-fA-F]\\{64\\}\\b" nil t)
-      (error "No SHA256 digest found in %s" file))
-    (downcase (match-string 0))))
-
-(defun nucleo-completion--file-sha256 (file)
-  "Return the SHA256 digest of FILE contents."
-  (with-temp-buffer
-    (set-buffer-multibyte nil)
-    (insert-file-contents-literally file)
-    (secure-hash 'sha256 (current-buffer))))
-
-(defun nucleo-completion--verify-sha256 (file checksum-file)
-  "Return FILE's digest, signaling if it differs from CHECKSUM-FILE."
-  (let ((expected (nucleo-completion--sha256-from-file checksum-file))
-        (actual (nucleo-completion--file-sha256 file)))
-    (unless (string= expected actual)
-      (error "SHA256 mismatch for %s: expected %s, got %s"
-             file expected actual))
-    actual))
-
-(defun nucleo-completion--activate-installed-module
-    (module-temp directory library digest)
-  "Select verified MODULE-TEMP in DIRECTORY for LIBRARY and DIGEST.
-Store binaries under immutable digest-qualified names, preserving loaded
-DLLs and allowing identical downloads to reuse an existing file.  Commit
-the small current selector only after the binary is ready.  Both renames
-stay inside DIRECTORY so they cannot fall back to cross-filesystem copies.
-Old binaries remain because another Emacs process may still use them."
-  (let ((destination (nucleo-completion--module-file-for-digest
-                      directory library digest))
-        (selector-temp (make-temp-file
-                        (expand-file-name ".nucleo-current-" directory))))
-    (unwind-protect
-        (progn
-          (if (file-exists-p destination)
-              (unless (string= digest
-                               (nucleo-completion--file-sha256 destination))
-                (error "Installed module checksum mismatch: %s" destination))
-            ;; Never replace an existing binary, including one held open by
-            ;; Windows.  A concurrent installer may have published it first.
-            (condition-case err
-                (rename-file module-temp destination nil)
-              (file-already-exists
-               (unless (string= digest
-                                (nucleo-completion--file-sha256 destination))
-                 (signal (car err) (cdr err))))))
-          (with-temp-file selector-temp
-            (insert digest "\n"))
-          (rename-file selector-temp (expand-file-name "current" directory) t)
-          destination)
-      (when (file-exists-p selector-temp)
-        (delete-file selector-temp)))))
 
 (defun nucleo-completion--terms (pattern)
   "Split PATTERN into non-empty whitespace-separated terms."
@@ -964,7 +865,8 @@ Old binaries remain because another Emacs process may still use them."
   "Return an uncached fuzzy subsequence regexp for NEEDLE."
   (mapconcat
    (lambda (ch)
-     (concat "\\(?:.\\|\n\\)*" (regexp-quote (char-to-string ch))))
+     ;; `rx' can emit [^z-a] for anything, which Rust rejects.
+     (rx (* (or (regexp ".") "\n")) (literal (char-to-string ch))))
    needle
    ""))
 
@@ -1047,20 +949,27 @@ Old binaries remain because another Emacs process may still use them."
   "Return the fuzzy subsequence regexp for TERM."
   (concat "\\`" (nucleo-completion--subsequence-regexp term)))
 
-(defun nucleo-completion--term-regexps (term)
-  "Return match alternatives for TERM, including its fuzzy regexp."
-  (let ((fuzzy (nucleo-completion--term-fuzzy-regexp term)))
-    (if (nucleo-completion--regexp-expanders)
-        (cons fuzzy (nucleo-completion--regexp-function-regexps term))
-      (list fuzzy))))
+(defun nucleo-completion--subsequence-p (term candidate)
+  "Return non-nil if TERM occurs in order in CANDIDATE.
+Honor `case-fold-search'.  Taking the first match for each character
+leaves the longest possible suffix and avoids regexp backtracking."
+  (let ((matched 0)
+        (index 0))
+    (while (and (< matched (length term)) (< index (length candidate)))
+      (when (char-equal (aref term matched) (aref candidate index))
+        (setq matched (1+ matched)))
+      (setq index (1+ index)))
+    (= matched (length term))))
 
 (defun nucleo-completion--term-regexp-groups (needle)
-  "Return match groups for NEEDLE.
-Each group corresponds to one term.  A candidate must match at
-least one alternative from every group."
-  (mapcar (lambda (term)
-            (nucleo-completion--term-regexps term))
-          (nucleo-completion--terms needle)))
+  "Return Lisp match alternatives for each term in NEEDLE.
+Use a tagged term for fuzzy matching so only explicit regexp
+expanders run through the Emacs regexp engine."
+  (let ((expanders (nucleo-completion--regexp-expanders)))
+    (cl-loop for term in (nucleo-completion--terms needle)
+             collect (cons (cons 'subsequence term)
+                           (and expanders
+                                (nucleo-completion--regexp-function-regexps term))))))
 
 (defun nucleo-completion--expanded-regexp-p (needle)
   "Return non-nil if NEEDLE has extra matchers from configured functions."
@@ -1080,13 +989,15 @@ least one alternative from every group."
                              (setq next (aref equivalents next)))
                            (apply #'string members)))))
 
-(defun nucleo-completion--regexp-only-regexp-groups (needle &optional equivalents)
+(defun nucleo-completion--regexp-only-regexp-groups (needle &optional fuzzy-matcher)
   "Return match groups for NEEDLE that require an expansion match.
 Each term can match fuzzily or through an expansion.  The module
 has already scored purely fuzzy matches, so require a candidate
-to also match at least one expansion.  EQUIVALENTS is the Emacs
-case equivalence table for the native case-insensitive scan."
-  (let* ((terms (nucleo-completion--terms needle))
+to also match at least one expansion.  FUZZY-MATCHER converts a
+term to a matcher for the target scan.  The native case-sensitive
+scan accepts a fuzzy regexp by default."
+  (let* ((fuzzy-matcher (or fuzzy-matcher #'nucleo-completion--term-fuzzy-regexp))
+         (terms (nucleo-completion--terms needle))
          (expansions (mapcar #'nucleo-completion--regexp-function-regexps terms))
          (expanded (delq nil (copy-sequence expansions)))
          (multiple-expanded (cdr expanded)))
@@ -1098,9 +1009,7 @@ case equivalence table for the native case-insensitive scan."
             (cl-mapcar (lambda (term alternatives)
                          (if (and alternatives (not multiple-expanded))
                              alternatives
-                           (cons (if equivalents
-                                     (nucleo-completion--folded-fuzzy term equivalents)
-                                   (nucleo-completion--term-fuzzy-regexp term))
+                           (cons (funcall fuzzy-matcher term)
                                  alternatives)))
                        terms expansions))))
 
@@ -1109,7 +1018,9 @@ case equivalence table for the native case-insensitive scan."
   (if completion-ignore-case
       (let ((equivalents (char-table-extra-slot (current-case-table) 2)))
         (when (char-table-p equivalents)
-          (nucleo-completion--regexp-only-regexp-groups needle equivalents)))
+          (nucleo-completion--regexp-only-regexp-groups
+           needle (lambda (term)
+                    (nucleo-completion--folded-fuzzy term equivalents)))))
     (nucleo-completion--regexp-only-regexp-groups needle)))
 
 (defun nucleo-completion--regexp-match-p (regexp-groups candidate)
@@ -1121,9 +1032,11 @@ case equivalence table for the native case-insensitive scan."
             group-matched)
         (while (and (not group-matched) regexps)
           (let ((matcher (car regexps)))
-            (when (if (stringp matcher)
-                      (string-match-p matcher candidate)
-                    (nucleo-completion--language-match matcher candidate 0))
+            (when (cond
+                   ((eq (car-safe matcher) 'subsequence)
+                    (nucleo-completion--subsequence-p (cdr matcher) candidate))
+                   ((stringp matcher) (string-match-p matcher candidate))
+                   (t (nucleo-completion--language-match matcher candidate 0)))
               (setq group-matched t)))
           (setq regexps (cdr regexps)))
         (setq matched group-matched
@@ -1249,122 +1162,19 @@ Honor IGNORE-CASE.  The result is an alist of (CANDIDATE . SCORE)."
   (and (nucleo-completion--module-ready-p)
        (fboundp 'nucleo-completion-candidates-with-history)))
 
-;;;###autoload
-(defun nucleo-completion-install-module (&optional force no-confirm)
-  "Download and install the Rust dynamic module for this platform.
-The module is downloaded from GitHub Releases only after
-confirmation, unless NO-CONFIRM is non-nil.  The default release
-matches `nucleo-completion-required-module-version'.  With prefix
-argument FORCE, reinstall an existing module.  Different contents are
-stored in a new file so a loaded Windows DLL is never overwritten."
-  (interactive "P")
-  (unless (nucleo-completion--dynamic-modules-supported-p)
-    (user-error "This Emacs was built without dynamic module support"))
-  (let* ((module-loaded (or (featurep 'nucleo-completion-module)
-                            (nucleo-completion--module-ready-p)))
-         (triple (or (nucleo-completion--module-install-triple)
-                     (user-error
-                      "No prebuilt module is published for %s"
-                      system-configuration)))
-         (library (nucleo-completion--rust-library-name))
-         (directory (nucleo-completion--module-install-directory triple))
-         (destination (nucleo-completion--module-file-in-directory
-                       directory library))
-         (asset-url (nucleo-completion--module-asset-url triple))
-         (checksum-url (nucleo-completion--module-asset-url triple t)))
-    (when (and (file-exists-p destination)
-               (not force)
-               (not no-confirm))
-      (unless (yes-or-no-p
-               (format "Replace existing nucleo-completion module at %s? "
-                       destination))
-        (user-error "Module installation cancelled")))
-    (when (and (file-exists-p destination)
-               (not force)
-               no-confirm)
-      (user-error "Module already exists at %s" destination))
-    (unless no-confirm
-      (unless (yes-or-no-p
-               (format
-                "Download nucleo-completion module for %s from %s to %s? "
-                triple asset-url destination))
-        (user-error "Module installation cancelled")))
-    (make-directory directory t)
-    (let (module-temp checksum-temp)
-      (unwind-protect
-          (progn
-            (setq module-temp
-                  (make-temp-file
-                   (expand-file-name ".nucleo-module-" directory))
-                  checksum-temp
-                  (make-temp-file "nucleo-completion-module-sha256-"))
-            (nucleo-completion--download-file checksum-url checksum-temp)
-            (nucleo-completion--download-file asset-url module-temp)
-            (let ((digest (nucleo-completion--verify-sha256
-                           module-temp checksum-temp)))
-              (setq destination
-                    (nucleo-completion--activate-installed-module
-                     module-temp directory library digest)))
-            (if module-loaded
-                (message
-                 "nucleo-completion: installed %s; restart Emacs to use it"
-                 destination)
-              (nucleo-completion--load-module)
-              (if (nucleo-completion--module-ready-p)
-                  (message "nucleo-completion: installed and loaded %s"
-                           destination)
-                (display-warning
-                 'nucleo-completion
-                 (format
-                  "Installed %s, but it could not be loaded. Check load errors."
-                  destination)
-                 :warning)))
-            destination)
-        (when (and module-temp (file-exists-p module-temp))
-          (delete-file module-temp))
-        (when (and checksum-temp (file-exists-p checksum-temp))
-          (delete-file checksum-temp))))))
-
-;;;###autoload
-(defun nucleo-completion-ensure-module (&optional force no-confirm)
-  "Ensure the Rust dynamic module is installed and loaded.
-If the module API is already available from the configured release,
-do nothing.  Otherwise, try loading a module from the normal
-search paths.  If that still does not make the module API
-available, or only an older installed release could be loaded,
-download and install a prebuilt module for the current platform.
-
-When called interactively, ask before downloading or replacing a
-module.  With prefix argument FORCE, replace an existing installed
-module.  Lisp calls install without confirmation because calling
-this function is an explicit opt-in; NO-CONFIRM non-nil also skips
-confirmation for wrapper commands.
-
-Return non-nil when the module API is available after the attempt."
-  (interactive "P")
-  (let ((interactive (called-interactively-p 'interactive)))
-    (unless (nucleo-completion--module-ready-p)
-      (unless (nucleo-completion--dynamic-modules-supported-p)
-        (user-error "This Emacs was built without dynamic module support"))
-      (nucleo-completion--load-module))
-    (when (or (not (nucleo-completion--module-ready-p))
-              force
-              (nucleo-completion--loaded-installed-module-stale-p))
-      (let* ((destination (nucleo-completion--current-installed-module-file))
-             (skip-confirm (or no-confirm (not interactive)))
-             (replace-existing
-              (and skip-confirm destination (file-exists-p destination))))
-        (nucleo-completion-install-module
-         (or force replace-existing)
-         skip-confirm))))
-  (nucleo-completion--module-ready-p))
+;; Local checkouts can load the style without generated package autoloads.
+(autoload 'nucleo-completion-install-module "nucleo-completion-install" nil t)
+(autoload 'nucleo-completion-ensure-module "nucleo-completion-install" nil t)
+(autoload 'nucleo-completion-isearch-mode "nucleo-completion-isearch" nil t)
 
 (defun nucleo-completion--maybe-prompt-module-install ()
   "Prompt once to install the Rust module according to user policy."
   (when (and (eq nucleo-completion-module-install-policy 'prompt)
+             (not nucleo-completion-module-file)
              (not nucleo-completion--module-install-prompted)
              (not noninteractive)
-             (not (eq this-command 'nucleo-completion-install-module))
+             (not (memq this-command '(nucleo-completion-install-module
+                                       nucleo-completion-ensure-module)))
              (not (nucleo-completion--module-ready-p))
              (nucleo-completion--module-install-triple))
     (setq nucleo-completion--module-install-prompted t)
@@ -1386,15 +1196,8 @@ must be stripped before crossing the FFI boundary.")
 
 (defun nucleo-completion--unicode-string-p (string)
   "Return non-nil when every character in STRING is a Unicode codepoint."
-  (let ((max nucleo-completion--max-unicode-codepoint)
-        (i 0)
-        (len (length string))
-        (ok t))
-    (while (and ok (< i len))
-      (when (> (aref string i) max)
-        (setq ok nil))
-      (setq i (1+ i)))
-    ok))
+  (cl-loop for character across string
+           always (<= character nucleo-completion--max-unicode-codepoint)))
 
 (defun nucleo-completion--scrub-non-unicode-string (string)
   "Return STRING with non-Unicode characters removed.
@@ -1402,16 +1205,9 @@ Returns STRING itself when no character needs to be removed so
 the caller can detect untouched candidates with `eq'."
   (if (nucleo-completion--unicode-string-p string)
       string
-    (let ((max nucleo-completion--max-unicode-codepoint)
-          (i 0)
-          (len (length string))
-          chars)
-      (while (< i len)
-        (let ((ch (aref string i)))
-          (when (<= ch max)
-            (push ch chars)))
-        (setq i (1+ i)))
-      (apply #'string (nreverse chars)))))
+    (cl-remove-if (lambda (character)
+                    (> character nucleo-completion--max-unicode-codepoint))
+                  string)))
 
 (defun nucleo-completion--scrub-candidates
     (candidates &optional scrub-non-unicode)
@@ -1483,6 +1279,16 @@ order."
         (nucleo-completion--propertize-score restored score)
       restored)))
 
+(cl-defstruct (nucleo-completion--bundle
+               (:type list) (:constructor nil) (:copier nil))
+  "Common fields of the result lists returned by the Rust module."
+  candidates top-info full-scores)
+
+(cl-defstruct (nucleo-completion--top-info
+               (:type list) (:constructor nil) (:copier nil))
+  "One top match with its score and precomputed highlight indices."
+  candidate score indices)
+
 (defun nucleo-completion--restore-bundle-candidates (bundle map)
   "Replace scrubbed candidates inside BUNDLE with originals from MAP.
 MAP keys are the substituted plain candidate objects passed to
@@ -1497,9 +1303,10 @@ other caller."
                         (nucleo-completion--restore-scored-scrubbed-candidate
                          (car cell) map candidate-queues)))
     (dolist (entry (nucleo-completion--bundle-top-info bundle))
-      (setcar entry
-              (nucleo-completion--restore-scrubbed-candidate
-               (car entry) map top-info-queues)))
+      (setf (nucleo-completion--top-info-candidate entry)
+            (nucleo-completion--restore-scrubbed-candidate
+             (nucleo-completion--top-info-candidate entry)
+             map top-info-queues)))
     (cl-loop for cell on (nth 3 bundle)
              do (setcar cell
                         (nucleo-completion--restore-scrubbed-candidate
@@ -1641,34 +1448,10 @@ copied strings."
           (nucleo-completion--ensure-score-properties bundle)
         bundle))))
 
-(defun nucleo-completion--bundle-candidates (bundle)
-  "Return the candidate list from BUNDLE."
-  (nth 0 bundle))
-
 (defun nucleo-completion--bundle-interrupted-p (bundle)
   "Return non-nil when BUNDLE indicates an interrupted module call."
   (eq (nucleo-completion--bundle-candidates bundle)
       nucleo-completion--interrupted-sentinel))
-
-(defun nucleo-completion--bundle-top-info (bundle)
-  "Return the top-info list from BUNDLE."
-  (nth 1 bundle))
-
-(defun nucleo-completion--bundle-full-scores (bundle)
-  "Return the parallel score list from BUNDLE, or nil."
-  (nth 2 bundle))
-
-(defun nucleo-completion--top-info-candidate (entry)
-  "Return ENTRY's candidate."
-  (nth 0 entry))
-
-(defun nucleo-completion--top-info-score (entry)
-  "Return ENTRY's score."
-  (nth 1 entry))
-
-(defun nucleo-completion--top-info-indices (entry)
-  "Return ENTRY's precomputed highlight indices."
-  (nth 2 entry))
 
 (defun nucleo-completion--max-score (top-info full-scores)
   "Return the best score from TOP-INFO or FULL-SCORES."
@@ -1736,7 +1519,8 @@ candidate strings."
                    (nucleo-completion--propertize-score-candidates
                     candidates full-scores)))
         (when changed
-          (setcar bundle candidates-with-scores)))))
+          (setf (nucleo-completion--bundle-candidates bundle)
+                candidates-with-scores)))))
   bundle)
 
 (defun nucleo-completion--history-rank-order
@@ -1877,17 +1661,8 @@ Completion frontends may append internal disambiguation characters
 above Unicode's maximum codepoint.  Those markers are not visible
 text, so they should not promote otherwise ASCII regexp-only
 candidates ahead of Nucleo-scored matches."
-  (let ((index 0)
-        (length (length string))
-        (max nucleo-completion--max-unicode-codepoint)
-        (ascii t))
-    (while (and ascii (< index length))
-      (let ((character (aref string index)))
-        (when (and (<= character max)
-                   (> character #x7f))
-          (setq ascii nil)))
-      (setq index (1+ index)))
-    ascii))
+  (cl-loop for character across string
+           never (<= #x80 character nucleo-completion--max-unicode-codepoint)))
 
 (defun nucleo-completion--promote-regexp-only-candidate-p (candidate)
   "Return non-nil when regexp-only CANDIDATE should precede module matches."
@@ -1921,37 +1696,21 @@ Return (BEFORE . AFTER)."
             reference (cdr reference)))
     (null reference)))
 
-(defun nucleo-completion--regexp-only-matching-candidates
-    (needle scorable)
-  "Return SCORABLE candidates that match NEEDLE's regexp-only pass."
-  (let ((case-fold-search completion-ignore-case)
-        (regexp-groups (nucleo-completion--regexp-only-regexp-groups needle))
-        result)
-    (dolist (candidate scorable (nreverse result))
-      (when (nucleo-completion--regexp-match-p regexp-groups candidate)
-        (push candidate result)))))
-
 (defun nucleo-completion--regexp-only-candidates
     (needle scorable module-candidates)
-  "Return SCORABLE candidates not in MODULE-CANDIDATES that match NEEDLE regexps.
-Walk SCORABLE once."
+  "Return SCORABLE candidates not in MODULE-CANDIDATES that match NEEDLE regexps."
   (unless (nucleo-completion--at-least-as-many-candidates-p
            module-candidates scorable)
-    (if (null module-candidates)
-        (nucleo-completion--regexp-only-matching-candidates
-         needle scorable)
-      (let ((seen (make-hash-table :test #'equal))
-            (case-fold-search completion-ignore-case)
-            (regexp-groups (nucleo-completion--regexp-only-regexp-groups
-                            needle))
-            result)
-        (dolist (candidate module-candidates)
-          (puthash candidate t seen))
-        (dolist (candidate scorable)
-          (unless (gethash candidate seen)
-            (when (nucleo-completion--regexp-match-p regexp-groups candidate)
-              (push candidate result))))
-        (nreverse result)))))
+    (let ((seen (and module-candidates (make-hash-table :test #'equal)))
+          (case-fold-search completion-ignore-case)
+          (groups (nucleo-completion--regexp-only-regexp-groups
+                   needle (lambda (term) (cons 'subsequence term)))))
+      (dolist (candidate module-candidates)
+        (puthash candidate t seen))
+      (cl-loop for candidate in scorable
+               unless (and seen (gethash candidate seen))
+               when (nucleo-completion--regexp-match-p groups candidate)
+               collect candidate))))
 
 (defun nucleo-completion--regexp-only-top-info (candidates score)
   "Return synthetic top-info entries for regexp-only CANDIDATES with SCORE."
@@ -2086,9 +1845,9 @@ according to `nucleo-completion-regexp-only-match-priority'."
 (defun nucleo-completion--exact-word-regexps-1 (needle)
   "Return uncached regexps that match NEEDLE terms as complete words."
   (mapcar (lambda (term)
-            (concat "\\(?:\\`\\|[^[:alnum:]_]\\)"
-                    (regexp-quote term)
-                    "\\(?:\\'\\|[^[:alnum:]_]\\)"))
+            (rx (or string-start (not (any alnum "_")))
+                (literal term)
+                (or string-end (not (any alnum "_")))))
           (nucleo-completion--terms needle)))
 
 (defun nucleo-completion--exact-word-match-p (needle candidate)
@@ -2147,18 +1906,15 @@ SCORE is compared to MAX-SCORE."
 
 (defun nucleo-completion--highlight-regexp (regexp haystack)
   "Highlight REGEXP matches in HAYSTACK."
-  (let (start)
-    (while (let ((position (or start 0)))
-             (and (<= position (length haystack))
-                  (string-match regexp haystack position)))
+  (let ((start 0))
+    (while (and (<= start (length haystack))
+                (string-match regexp haystack start))
       (let ((beg (match-beginning 0))
             (end (match-end 0)))
-        (if (and (integerp beg) (integerp end) (< beg end))
-            (progn
-              (add-face-text-property beg end
-                                      'completions-common-part nil haystack)
-              (setq start end))
-          (setq start (1+ (or start 0))))))))
+        (if (= beg end)
+            (setq start (1+ end))
+          (add-face-text-property beg end 'completions-common-part nil haystack)
+          (setq start end))))))
 
 (defun nucleo-completion--highlight-language (matcher haystack)
   "Highlight MATCHER's matches in HAYSTACK."
@@ -2186,18 +1942,19 @@ positions instead of recomputing a subsequence match."
       (dolist (term terms)
         (let ((start 0))
           (cl-loop for ch across term
-                   for match = (string-match (regexp-quote (char-to-string ch))
-                                             haystack start)
+                   for match = (string-match-p (regexp-quote (char-to-string ch))
+                                               haystack start)
                    while match
                    do (add-face-text-property match (1+ match)
                                               'completions-common-part nil haystack)
                    (setq start (1+ match))))))
     (when (nucleo-completion--regexp-expanders)
-      (dolist (term terms)
-        (dolist (matcher (nucleo-completion--regexp-function-regexps term))
-          (if (stringp matcher)
-              (nucleo-completion--highlight-regexp matcher haystack)
-            (nucleo-completion--highlight-language matcher haystack))))))
+      (save-match-data
+        (dolist (term terms)
+          (dolist (matcher (nucleo-completion--regexp-function-regexps term))
+            (if (stringp matcher)
+                (nucleo-completion--highlight-regexp matcher haystack)
+              (nucleo-completion--highlight-language matcher haystack)))))))
   haystack)
 
 (defun nucleo-completion--highlight-candidate
@@ -2208,121 +1965,41 @@ SCORE is compared to MAX-SCORE when both are non-nil."
                   needle haystack score max-score))
   (nucleo-completion-highlight needle haystack indices))
 
-(defun nucleo-completion--completion-regexp-list
-    (needle expanded-regexp-p module-p)
-  "Return `completion-regexp-list' adjusted for NEEDLE.
-EXPANDED-REGEXP-P and MODULE-P skip adding fallback regexps when
-another filtering path already handles regexp expansion."
-  (if (or expanded-regexp-p module-p)
-      completion-regexp-list
-    (append
-     (if (nucleo-completion--regexp-expanders)
-         (cl-remove-if-not #'stringp
-                           (apply #'append
-                                  (nucleo-completion--term-regexp-groups needle)))
-       (mapcar #'nucleo-completion--term-fuzzy-regexp
-               (nucleo-completion--terms needle)))
-     completion-regexp-list)))
-
-(defun nucleo-completion--generated-regexp-list-only-p
-    (module-p expanded-regexp-p external-regexp-list)
-  "Return non-nil when only Nucleo-generated regexps would be added.
-MODULE-P, EXPANDED-REGEXP-P, and EXTERNAL-REGEXP-LIST describe
-the current filtering path."
-  (and (not module-p)
-       (not expanded-regexp-p)
-       (null external-regexp-list)))
-
-(defun nucleo-completion--initial-regexp-list-data
-    (prefix needle table pred module-p expanded-regexp-p external-regexp-list)
-  "Return (REGEXP-LIST . GENERATED-REGEXP-LIST-P) for initial completion.
-PREFIX, NEEDLE, TABLE, PRED, MODULE-P, EXPANDED-REGEXP-P, and
-EXTERNAL-REGEXP-LIST describe the current completion request.
-When a plain list TABLE can skip `all-completions', Nucleo's
-generated regexp list is unused because the fallback filter
-applies the same conditions directly.  In that case avoid
-building the regexp list."
-  (let ((generated-regexp-list-p
-         (nucleo-completion--generated-regexp-list-only-p
-          module-p expanded-regexp-p external-regexp-list)))
-    (cons
-     (if (and generated-regexp-list-p
-              (nucleo-completion--initial-completion-list-fast-path-p
-               prefix needle table pred nil t))
-         external-regexp-list
-       (nucleo-completion--completion-regexp-list
-        needle expanded-regexp-p module-p))
-     generated-regexp-list-p)))
-
-(defun nucleo-completion--initial-completion-list-fast-path-p
-    (prefix needle table pred regexp-list
-            &optional generated-regexp-list-p)
-  "Return non-nil if a string-only TABLE could skip `all-completions'.
-PREFIX, NEEDLE, PRED, and REGEXP-LIST describe the current
-completion request.
-GENERATED-REGEXP-LIST-P means REGEXP-LIST only contains regexps
-that Nucleo will apply during its own fallback filtering."
-  (and (string= prefix "") (stringp (car-safe table))
-       (not pred)
-       (not (string= needle ""))
-       (or generated-regexp-list-p
-           (null regexp-list))))
-
-(defun nucleo-completion--initial-completion-candidates
-    (prefix table pred regexp-list)
-  "Collect candidates for PREFIX from TABLE with PRED and REGEXP-LIST."
-  (let ((completion-regexp-list regexp-list))
-    (all-completions prefix table pred)))
-
-(defun nucleo-completion--initial-completion-data
-    (prefix needle table pred regexp-list &optional generated-regexp-list-p)
-  "Return (CANDIDATES . BASE-SIZE) before Nucleo filtering.
-PREFIX, NEEDLE, TABLE, PRED, and REGEXP-LIST describe the current
-completion request.
-Plain list tables cannot carry an `all-completions' base-size
-tail marker, so the fast path avoids an extra full-list scan.
-GENERATED-REGEXP-LIST-P means REGEXP-LIST only contains regexps
-that Nucleo will apply during its own fallback filtering."
-  ;; Emacs allows strings, symbols and alist entries in the same table.
-  (if (and (nucleo-completion--initial-completion-list-fast-path-p
-            prefix needle table pred regexp-list generated-regexp-list-p)
-           (cl-every #'stringp table))
-      (cons table nil)
-    (nucleo-completion--split-base-size
-     (nucleo-completion--initial-completion-candidates
-      prefix table pred regexp-list))))
-
-(defun nucleo-completion--completion-list-base-size (candidates)
-  "Return CANDIDATES' base-size marker, or nil."
-  (when (consp candidates)
-    (let ((tail candidates))
-      (while (consp (cdr tail))
-        (setq tail (cdr tail)))
-      (and (integerp (cdr tail))
-           (cdr tail)))))
+(defun nucleo-completion--initial-completion-data (prefix table pred)
+  "Return (CANDIDATES . BASE-SIZE) for PREFIX in TABLE with PRED.
+Keep the caller's `completion-regexp-list'.  Generating a
+fuzzy regexp here would let Emacs backtrack before the linear scan."
+  (let* (;; Emacs allows strings, symbols and alist entries in the same table.
+         (data (if (and (string-empty-p prefix) (not pred)
+                        (not completion-regexp-list)
+                        (stringp (car-safe table)) (cl-every #'stringp table))
+                   (cons table nil)
+                 (nucleo-completion--split-base-size
+                  (all-completions prefix table pred))))
+         (candidates (car data)))
+    ;; Like flex, score and return the unquoted text.  The list may
+    ;; belong to the caller, so copy it only when a substitution is needed.
+    (if (cl-some (lambda (s) (get-text-property 0 'completion--unquoted s))
+                 candidates)
+        (cons (mapcar (lambda (s)
+                        (or (get-text-property 0 'completion--unquoted s) s))
+                      candidates)
+              (cdr data))
+      data)))
 
 (defun nucleo-completion--copy-without-base-size (candidates)
   "Return a proper-list copy of CANDIDATES without its base-size marker."
-  (let (head tail)
-    (while (consp candidates)
-      (let ((cell (list (car candidates))))
-        (if head
-            (setcdr tail cell)
-          (setq head cell))
-        (setq tail cell
-              candidates (cdr candidates))))
-    head))
+  ;; Count only cons cells.  The final integer belongs to the table.
+  (take (safe-length candidates) candidates))
 
 (defun nucleo-completion--split-base-size (candidates)
   "Return (COMPLETIONS . BASE-SIZE) for CANDIDATES.
 COMPLETIONS is a proper list suitable for filtering.  BASE-SIZE
 is the integer marker from CANDIDATES' last cdr, or nil."
-  (let ((base-size
-         (nucleo-completion--completion-list-base-size candidates)))
-    (cons (if base-size
-              (nucleo-completion--copy-without-base-size candidates)
-            candidates)
-          base-size)))
+  (let ((base-size (cdr (last candidates))))
+    (if (integerp base-size)
+        (cons (nucleo-completion--copy-without-base-size candidates) base-size)
+      (cons candidates nil))))
 
 (defun nucleo-completion--active-history-variable-p ()
   "Return non-nil when minibuffer history tie sorting has usable history state."
@@ -2359,18 +2036,14 @@ is the integer marker from CANDIDATES' last cdr, or nil."
         (prefix (or prefix ""))
         table)
     (dolist (entry entries)
-      (let* ((entry (nucleo-completion--history-candidate-key entry))
-             (candidate (and entry
-                             (nucleo-completion--history-entry-candidate
-                              prefix entry))))
-        (when candidate
-          (unless table
-            (setq table (make-hash-table :test #'equal)))
-          (when (eq (gethash candidate table :missing) :missing)
-            (puthash candidate rank table)
-            (setq rank (1+ rank))))))
-    (when (> rank 0)
-      table)))
+      (when-let* ((candidate (nucleo-completion--history-entry-candidate
+                              prefix entry)))
+        (unless table
+          (setq table (make-hash-table :test #'equal)))
+        (unless (gethash candidate table)
+          (puthash candidate rank table)
+          (setq rank (1+ rank)))))
+    table))
 
 (defun nucleo-completion--minibuffer-history-rank-table (prefix)
   "Return a hash table mapping minibuffer history candidates under PREFIX."
@@ -2466,8 +2139,8 @@ including when scrubbing could change history identity."
            (regexp-groups
             (and expanded-regexp-p nucleo-completion-languages
                  (null nucleo-completion-regexp-functions)
-                 (nthcdr (1- nucleo-completion--native-regexp-minimum-candidates)
-                         all)
+                 (length> all
+                          (1- nucleo-completion--native-regexp-minimum-candidates))
                  (nucleo-completion--native-regexp-groups needle)))
            (include-extra-info (and (> highlight-limit 0)
                                     nucleo-completion-highlight-score-bands
@@ -2554,8 +2227,8 @@ The return value has the shape (ALL BUNDLE TOP-INFO FULL-SCORES)."
          (fast-p (and expanded-regexp-p nucleo-completion-languages
                       (null nucleo-completion-regexp-functions)
                       (not completion-ignore-case)
-                      (nthcdr (1- nucleo-completion--native-regexp-minimum-candidates)
-                              all)
+                      (length> all
+                               (1- nucleo-completion--native-regexp-minimum-candidates))
                       (nucleo-completion--module-ready-p)
                       (fboundp 'nucleo-completion-candidates-with-regexp-groups)))
          (module-history-p (and history-ranks
@@ -2601,6 +2274,20 @@ The return value has the shape (ALL BUNDLE TOP-INFO FULL-SCORES)."
     (list (nucleo-completion--bundle-candidates bundle)
           bundle top-info full-scores)))
 
+(defun nucleo-completion--split-exclusions (needle)
+  "Return (POSITIVE . NEGATIVE) patterns if NEEDLE has exclusions.
+Only unescaped ASCII spaces separate atoms in Nucleo's pattern syntax."
+  (let ((start 0) positive negative)
+    (while (string-match "\\(?:\\\\ \\|[^ ]\\)+" needle start)
+      (let ((atom (match-string 0 needle)))
+        (setq start (match-end 0))
+        (if (string-prefix-p "!" atom)
+            (push atom negative)
+          (push atom positive))))
+    (when negative
+      (cons (and positive (string-join (nreverse positive) " "))
+            (string-join (nreverse negative) " ")))))
+
 (defun nucleo-completion--filter-completions
     (prefix needle all module-p expanded-regexp-p
             highlight-limit need-full-scores)
@@ -2613,6 +2300,20 @@ The return value has the shape (ALL BUNDLE TOP-INFO FULL-SCORES)."
    ((or (null all) (string= needle ""))
     (list all nil nil nil))
    (module-p
+    ;; Expansion groups only express positive alternatives.  Filter the
+    ;; source first so neither merge path can reintroduce excluded rows.
+    (when-let* (((and expanded-regexp-p (string-search "!" needle)))
+                (patterns (nucleo-completion--split-exclusions needle)))
+      (if (car patterns)
+          (let ((nucleo-completion-sort-ties-by-length nil)
+                (nucleo-completion-sort-ties-alphabetically nil)
+                (nucleo-completion-sort-ties-by-history nil))
+            (setq all (nucleo-completion--module-filter
+                       (cdr patterns) all completion-ignore-case)
+                  needle (car patterns)
+                  expanded-regexp-p (nucleo-completion--expanded-regexp-p needle)))
+        (setq needle (cdr patterns)
+              expanded-regexp-p nil)))
     (nucleo-completion--module-completion-results
      prefix needle all expanded-regexp-p highlight-limit need-full-scores))
    (t
@@ -2624,17 +2325,45 @@ The return value has the shape (ALL BUNDLE TOP-INFO FULL-SCORES)."
   "Source and filtering settings for an interrupt-reusable result."
   table predicate regexp-list ignore-case regexp-functions languages expanders
   regexp-minimum-term-length sort-history sort-length sort-alphabetically
-  regexp-priority migemo-dictionaries)
+  regexp-priority migemo-dictionaries insertion-snapshot)
 
-(defun nucleo-completion--completion-context (table pred regexp-list)
+(defconst nucleo-completion--insertion-snapshot-limit 256
+  "Maximum number of strings to save for interrupted insertion.")
+
+(defconst nucleo-completion--insertion-snapshot-bytes 16384
+  "Maximum total string bytes to save for interrupted insertion.")
+
+(defun nucleo-completion--insertion-snapshot (table)
+  "Copy small plain string lists to detect new matches in TABLE.
+Check the bounds before copying.  Large and dynamic sources can still
+reuse their ranked candidates for display."
+  (when (and (consp table)
+             (not (length> table nucleo-completion--insertion-snapshot-limit))
+             (let ((remaining nucleo-completion--insertion-snapshot-bytes))
+               (cl-loop for item in table
+                        always (and (stringp item)
+                                    (>= (cl-decf remaining (string-bytes item)) 0)
+                                    (not (nucleo-completion--string-properties-p item))))))
+    (mapcar #'substring-no-properties table)))
+
+(cl-defun nucleo-completion--completion-context
+    (table pred regexp-list
+           &optional (insertion-snapshot
+                      ;; A predicate can admit new rows without a table edit.
+                      (and (null pred)
+                           (nucleo-completion--insertion-snapshot table))))
   "Return the completion context for an interrupt-reusable result.
 TABLE and PRED identify the completion source.  REGEXP-LIST is
 the caller's external `completion-regexp-list'.  The remaining
 values are filtering options that can change which candidates are
-available or how the reusable snapshot is ordered."
+available or how the reusable snapshot is ordered.  Pass the saved
+INSERTION-SNAPSHOT when comparing display settings."
   (nucleo-completion--make-context
    :table table :predicate pred
-   :regexp-list (if (listp regexp-list) (copy-sequence regexp-list) regexp-list)
+   :insertion-snapshot insertion-snapshot
+   :regexp-list (if (listp regexp-list)
+                    (mapcar #'copy-sequence regexp-list)
+                  regexp-list)
    :ignore-case completion-ignore-case
    :regexp-functions (if (listp nucleo-completion-regexp-functions)
                          (copy-sequence nucleo-completion-regexp-functions)
@@ -2657,57 +2386,43 @@ candidates from a different completion source."
   (and (nucleo-completion--context-p context)
        (eq (nucleo-completion--context-table context) table)
        (eq (nucleo-completion--context-predicate context) pred)
-       (equal (nucleo-completion--context-regexp-list context) regexp-list)
-       (eq (nucleo-completion--context-ignore-case context) completion-ignore-case)
-       (equal (nucleo-completion--context-regexp-functions context)
-              nucleo-completion-regexp-functions)
-       (equal (nucleo-completion--context-languages context)
-              nucleo-completion-languages)
-       (equal (nucleo-completion--context-expanders context)
-              (nucleo-completion--regexp-expanders))
-       (equal (nucleo-completion--context-migemo-dictionaries context)
-              (nucleo-completion--migemo-dictionaries))
-       (equal (nucleo-completion--context-regexp-minimum-term-length context)
-              (nucleo-completion--regexp-minimum-term-length))
-       (eq (nucleo-completion--context-sort-history context)
-           nucleo-completion-sort-ties-by-history)
-       (eq (nucleo-completion--context-sort-length context)
-           nucleo-completion-sort-ties-by-length)
-       (eq (nucleo-completion--context-sort-alphabetically context)
-           nucleo-completion-sort-ties-alphabetically)
-       (eq (nucleo-completion--context-regexp-priority context)
-           nucleo-completion-regexp-only-match-priority)))
+       (equal context
+              (nucleo-completion--completion-context
+               table pred regexp-list
+               (nucleo-completion--context-insertion-snapshot context)))))
 
 (defun nucleo-completion--record-current-result
-    (prefix needle all context &optional base-size)
+    (prefix needle all context &optional base-size top-info)
   "Record ALL as the current completion result for PREFIX and NEEDLE.
 CONTEXT describes the completion source that produced ALL.
 BASE-SIZE is the completion table's base-size marker before
-PREFIX is applied."
+PREFIX is applied.  TOP-INFO preserves native match positions for
+an unchanged query."
   (let ((prefix (if (stringp prefix) prefix "")))
     (setq nucleo-completion--filtering-p (not (string= needle "")))
     (setq nucleo-completion--current-prefix prefix
           nucleo-completion--current-pattern needle
           nucleo-completion--current-base-size base-size
           nucleo-completion--current-context context
+          nucleo-completion--current-top-info top-info
           nucleo-completion--current-result
           (copy-sequence all))))
 
 (defun nucleo-completion--current-pattern-refinement-p (pattern)
   "Return non-nil when PATTERN can reuse the current result.
-The cached result was already filtered by
-`nucleo-completion--current-pattern'.  Re-filtering it is only
-complete when the new pattern is a simple extension of that older
-pattern; after deletion or unrelated edits the old candidate set
-may be too narrow.  Configured regexp expanders can be
-non-monotonic, so only identical regexp-expanded patterns are
-reused."
+Only extend plain ASCII queries over ASCII candidates.  The Lisp
+subsequence filter cannot reproduce Nucleo's pattern operators or
+Unicode normalization, and expanders can add matches as we type."
   (and (stringp nucleo-completion--current-pattern)
        (or (string= nucleo-completion--current-pattern pattern)
            (and (not (nucleo-completion--regexp-expanders))
                 (string-prefix-p nucleo-completion--current-pattern
-                                 pattern
-                                 completion-ignore-case)))))
+                                 pattern completion-ignore-case)
+                (let ((case-fold-search nil))
+                  (and (string-match-p "\\`[a-zA-Z0-9 ./_-]+\\'" pattern)
+                       (cl-every (lambda (candidate)
+                                   (not (string-match-p "[^[:ascii:]]" candidate)))
+                                 nucleo-completion--current-result)))))))
 
 (defun nucleo-completion--clear-completion-state (prefix filtering-p)
   "Clear reusable completion state for PREFIX.
@@ -2718,6 +2433,7 @@ FILTERING-P becomes the new value of
         nucleo-completion--current-pattern nil
         nucleo-completion--current-base-size nil
         nucleo-completion--current-context nil
+        nucleo-completion--current-top-info nil
         nucleo-completion--lazy-highlight nil
         nucleo-completion--current-result nil)
   (when (boundp 'completion-lazy-hilit-fn)
@@ -2780,24 +2496,29 @@ The callback retains only this result's pass caches and settings."
               (let ((nucleo-completion--exact-word-regexp-cache
                      exact-word-regexp-cache))
                 (nucleo-completion--highlight-candidate
-                 needle (copy-sequence candidate) score max-score indices))))))
-  (when (and completion-lazy-hilit (minibufferp))
+                 needle candidate score max-score indices))))))
+  (puthash completion-lazy-hilit-fn t nucleo-completion--highlight-callbacks)
+  (when (and (bound-and-true-p completion-lazy-hilit) (minibufferp))
     (setq nucleo-completion--lazy-highlight
           (cons needle completion-lazy-hilit-fn))))
 
 (defun nucleo-completion--highlight-completions
-    (needle all top-info max-score highlight-limit lazy-hilit-p)
+    (needle all top-info max-score highlight-limit lazy-hilit-p
+            &optional ignore-scores)
   "Apply lazy or eager highlighting setup to ALL.
 NEEDLE is the current completion pattern.  TOP-INFO, MAX-SCORE,
 and HIGHLIGHT-LIMIT provide module metadata.  LAZY-HILIT-P
-selects lazy highlighting."
-  ;; Like flex, use the same callback for eager and lazy highlighting.
+selects lazy highlighting.  IGNORE-SCORES skips scores from a
+previous query when reusing interrupted results."
+  ;; `completion-lazy-hilit' copies each string before calling the destructive
+  ;; callback.  Eager highlighting must protect the table and snapshot itself.
   (nucleo-completion--install-lazy-highlight
-   needle (and (or lazy-hilit-p (> highlight-limit 0)) top-info) max-score)
+   needle (and (or lazy-hilit-p (> highlight-limit 0)) top-info)
+   max-score ignore-scores)
   (unless lazy-hilit-p
     (let ((cell all))
       (while (and cell (> highlight-limit 0))
-        (setcar cell (funcall completion-lazy-hilit-fn (car cell)))
+        (setcar cell (funcall completion-lazy-hilit-fn (copy-sequence (car cell))))
         (setq cell (cdr cell)
               highlight-limit (1- highlight-limit)))))
   all)
@@ -2917,13 +2638,19 @@ Plain strings are returned unchanged to avoid copying hot-path
     candidate))
 
 (defun nucleo-completion--try-result
-    (string point prefix pattern suffix candidates)
+    (string point prefix pattern suffix candidates &optional module-p)
   "Return a `try-completion' result from filtered CANDIDATES.
 STRING and POINT are the original completion input.  PREFIX and
 SUFFIX are outside the completion field.  PATTERN is the full
-completion field text used for filtering.  When multiple
+completion field text used for filtering.  MODULE-P allows a native
+normalization check outside interrupted completion.  When multiple
 candidates exist but their common prefix does not extend PATTERN,
 return STRING unchanged at POINT to indicate that matches exist."
+  ;; Like flex, ignore extensions only for insertion.  Keep the full ranked
+  ;; list for display and for reuse after an interruption.
+  (when (and minibuffer-completing-file-name
+             (fboundp 'completion-pcm--filename-try-filter))
+    (setq candidates (completion-pcm--filename-try-filter candidates)))
   (let ((plain-candidates
          (nucleo-completion--plain-unique-candidates candidates)))
     (cond
@@ -2943,35 +2670,27 @@ return STRING unchanged at POINT to indicate that matches exist."
                      (let ((case-fold-search completion-ignore-case))
                        (nucleo-completion--regexp-match-p
                         (nucleo-completion--term-regexp-groups pattern)
-                        common))))
+                        common))
+                     (and module-p
+                          (not (nucleo-completion--ascii-string-p common))
+                          (nucleo-completion--module-filter
+                           pattern (list common) completion-ignore-case))))
             (cons (concat prefix common suffix)
                   (+ (length prefix) (length common)))
           (cons string point)))))))
 
 (defun nucleo-completion--try-completion-with-filter
-    (string table pred point &optional field-state)
-  "Try completing STRING by using Nucleo's filtered candidate set.
-TABLE is the completion table.  PRED and POINT follow
-`completion-try-completion' semantics.  FIELD-STATE, when non-nil,
-is the precomputed result of `nucleo-completion--field-state'."
+    (string table pred field-state module-p expanded-regexp-p)
+  "Try completing STRING in TABLE with PRED using the filtered candidates.
+FIELD-STATE is the result of `nucleo-completion--field-state'.
+MODULE-P and EXPANDED-REGEXP-P select the same matching path as
+`nucleo-completion-all-completions'."
   (pcase-let* ((`(,point ,prefix ,_before ,_field-suffix ,suffix ,pattern)
-                (or field-state
-                    (nucleo-completion--field-state string table pred point)))
-               (module-p (nucleo-completion--module-ready-p))
-               (expanded-regexp-p
-                (nucleo-completion--expanded-regexp-p pattern))
-               (external-completion-regexp-list completion-regexp-list)
+                field-state)
                (context (nucleo-completion--completion-context
-                         table pred external-completion-regexp-list))
-               (initial-regexp-list-data
-                (nucleo-completion--initial-regexp-list-data
-                 prefix pattern table pred module-p expanded-regexp-p
-                 external-completion-regexp-list))
-               (completion-regexp-list (car initial-regexp-list-data))
-               (generated-regexp-list-p (cdr initial-regexp-list-data))
+                         table pred completion-regexp-list))
                (initial-data (nucleo-completion--initial-completion-data
-                              prefix pattern table pred completion-regexp-list
-                              generated-regexp-list-p))
+                              prefix table pred))
                (all (car initial-data))
                (base-size (cdr initial-data)))
     (unless (equal prefix nucleo-completion--current-prefix)
@@ -2985,17 +2704,10 @@ is the precomputed result of `nucleo-completion--field-state'."
              prefix pattern all context base-size)
             (nucleo-completion--refine-try-result
              (nucleo-completion--try-result
-              string point prefix pattern suffix all)
+              string point prefix pattern suffix all module-p)
              string point table pred))
         (nucleo-completion--reset-completion-state)
         nil))))
-
-(defun nucleo-completion--complex-try-p (pattern expanded-regexp-p)
-  "Return non-nil when flex `try-completion' cannot model PATTERN.
-EXPANDED-REGEXP-P is non-nil when regexp expanders produced extra
-matchers for PATTERN."
-  (or expanded-regexp-p
-      (cdr (nucleo-completion--terms pattern))))
 
 (defun nucleo-completion--try-completion-1 (string table pred point)
   "Implement `nucleo-completion-try-completion' for STRING.
@@ -3015,84 +2727,83 @@ semantics."
          string point table pred))
        (t
         (nucleo-completion--with-completion-pass-caches
-          (let ((expanded-regexp-p
-                 (nucleo-completion--expanded-regexp-p pattern)))
-            (if (nucleo-completion--complex-try-p pattern expanded-regexp-p)
-                (nucleo-completion--try-completion-with-filter
-                 string table pred point field-state)
-              (let ((result (completion-flex-try-completion
-                             string table pred point)))
-                (if result
-                    (progn
-                      (nucleo-completion--clear-completion-state prefix t)
-                      (nucleo-completion--refine-try-result
-                       result string point table pred))
-                  (nucleo-completion--try-completion-with-filter
-                   string table pred point field-state)))))))))))
+          ;; Even plain ASCII input can match accented candidates through
+          ;; Nucleo's normalization.  Flex alone can miss those alternatives.
+          (let* ((module-p (nucleo-completion--module-ready-p))
+                 (expanded-regexp-p (nucleo-completion--expanded-regexp-p pattern))
+                 (flex-result
+                  (unless (or module-p expanded-regexp-p
+                              (cdr (nucleo-completion--terms pattern)))
+                    (completion-flex-try-completion string table pred point))))
+            (if flex-result
+                (progn
+                  (nucleo-completion--clear-completion-state prefix t)
+                  (nucleo-completion--refine-try-result
+                   flex-result string point table pred))
+              (nucleo-completion--try-completion-with-filter
+               string table pred field-state module-p expanded-regexp-p)))))))))
+
+(defun nucleo-completion--interrupted-candidates (prefix pattern table pred)
+  "Return ranked candidates reusable for PREFIX, PATTERN, TABLE and PRED.
+An unchanged query already has the complete result.  Copy its list
+so attaching the base size cannot modify the saved snapshot."
+  (when (and (equal prefix nucleo-completion--current-prefix)
+             (not (string-empty-p pattern))
+             (not (nucleo-completion--flex-nospace-p pattern))
+             (nucleo-completion--completion-context-matches-p
+              nucleo-completion--current-context table pred completion-regexp-list)
+             (nucleo-completion--current-pattern-refinement-p pattern))
+    (if (string= pattern nucleo-completion--current-pattern)
+        (copy-sequence nucleo-completion--current-result)
+      (let ((case-fold-search completion-ignore-case)
+            (terms (nucleo-completion--terms pattern)))
+        (cl-loop for candidate in nucleo-completion--current-result
+                 when (cl-loop for term in terms
+                               always (nucleo-completion--subsequence-p
+                                       term candidate))
+                 collect candidate)))))
 
 (defun nucleo-completion--try-completion-interrupted-result
     (string table pred point)
-  "Return a reusable `try-completion' result after interrupted filtering.
-STRING, TABLE, PRED, and POINT follow `completion-try-completion'
-semantics.
-The Rust module can report interruption after a newer input event
-arrives.  In that case, mirror `nucleo-completion-all-completions'
-by deriving a transient result from the last filtered candidate
-set, but only when it belongs to the same completion prefix and
-still matches the current completion pattern.  The snapshot has
-already been ranked, so reuse filters it without applying fallback
-tie sorting again."
-  (when (consp nucleo-completion--current-result)
+  "Try completing STRING in TABLE with PRED at POINT after interruption."
+  ;; A live first candidate cannot establish uniqueness or a shared prefix.
+  (when-let* (((consp nucleo-completion--current-result))
+              (context nucleo-completion--current-context)
+              (snapshot (nucleo-completion--context-insertion-snapshot context))
+              ;; Adding `completion--unquoted' can change the matched text.
+              ((equal-including-properties snapshot table)))
     (pcase-let ((`(,point ,prefix ,_before ,_field-suffix ,suffix ,pattern)
                  (nucleo-completion--field-state string table pred point)))
-      (when (and (equal prefix nucleo-completion--current-prefix)
-                 (nucleo-completion--completion-context-matches-p
-                  nucleo-completion--current-context
-                  table pred completion-regexp-list)
-                 (nucleo-completion--current-pattern-refinement-p pattern)
-                 (not (string= pattern ""))
-                 (not (nucleo-completion--flex-nospace-p pattern)))
-        (let ((candidates
-               (nucleo-completion--with-completion-pass-caches
-                 (nucleo-completion--regexp-filter
-                  pattern nucleo-completion--current-result))))
-          (when candidates
-            (nucleo-completion--refine-try-result
-             (nucleo-completion--try-result
-              string point prefix pattern suffix candidates)
-             string point table pred)))))))
+      (nucleo-completion--with-completion-pass-caches
+       (when-let* ((candidates (nucleo-completion--interrupted-candidates
+                                prefix pattern table pred)))
+         (nucleo-completion--refine-try-result
+          (nucleo-completion--try-result
+           string point prefix pattern suffix candidates)
+          string point table pred))))))
 
 (defun nucleo-completion--all-completions-interrupted-result
     (string table pred point)
-  "Return reusable `all-completions' data after interrupted filtering.
-STRING, TABLE, PRED, and POINT follow `completion-all-completions'
-semantics.
-Reuse the last filtered candidate set only when it belongs to the
-same completion prefix and still matches the current completion
-pattern.  This keeps a stale interrupted pass from leaking
-candidates from another completion boundary.  The snapshot has
-already been ranked, so reuse filters it without applying fallback
-tie sorting again."
+  "List completions of STRING in TABLE with PRED at POINT after interruption."
   (when (consp nucleo-completion--current-result)
     (pcase-let ((`(,_point ,prefix ,_before ,_field-suffix ,_suffix ,pattern)
                  (nucleo-completion--field-state string table pred point)))
-      (when (and (equal prefix nucleo-completion--current-prefix)
-                 (nucleo-completion--completion-context-matches-p
-                  nucleo-completion--current-context
-                  table pred completion-regexp-list)
-                 (nucleo-completion--current-pattern-refinement-p pattern)
-                 (not (string= pattern ""))
-                 (not (nucleo-completion--flex-nospace-p pattern)))
-        (nucleo-completion--with-completion-pass-caches
-         (let ((candidates (nucleo-completion--regexp-filter
-                            pattern nucleo-completion--current-result)))
-           (when candidates
-             (when (bound-and-true-p completion-lazy-hilit)
-               (nucleo-completion--install-lazy-highlight pattern nil nil t))
-             (nucleo-completion--with-base-size
-              prefix
-              candidates
-              nucleo-completion--current-base-size))))))))
+      (nucleo-completion--with-completion-pass-caches
+       (when-let* ((candidates (nucleo-completion--interrupted-candidates
+                                prefix pattern table pred)))
+         (let ((lazy-hilit-p (bound-and-true-p completion-lazy-hilit))
+               (top-info (and (string= pattern nucleo-completion--current-pattern)
+                              nucleo-completion--current-top-info)))
+           ;; Unchanged queries skip filtering, so prime the callback's
+           ;; expansion cache before the frontend starts drawing rows.
+           (when (and lazy-hilit-p (nucleo-completion--regexp-expanders))
+             (mapc #'nucleo-completion--regexp-function-regexps
+                   (nucleo-completion--terms pattern)))
+           (nucleo-completion--highlight-completions
+            pattern candidates top-info nil (nucleo-completion--highlight-limit)
+            lazy-hilit-p t))
+         (nucleo-completion--with-base-size
+          prefix candidates nucleo-completion--current-base-size))))))
 
 ;;;###autoload
 (defun nucleo-completion-try-completion (string table pred point)
@@ -3113,16 +2824,17 @@ PRED and POINT follow `completion-try-completion' semantics."
      (t
       (car result)))))
 
-(defun nucleo-completion--all-completions-empty-pattern
-    (prefix table pred regexp-list)
+(defun nucleo-completion--all-completions-empty-pattern (prefix table pred)
   "Return completion results when the completion field is empty.
-PREFIX, TABLE, and PRED describe the active completion field.
-REGEXP-LIST is the caller's `completion-regexp-list'."
+PREFIX, TABLE, and PRED describe the active completion field."
   (nucleo-completion--reset-completion-state)
   (pcase-let ((`(,all . ,base-size)
                (nucleo-completion--split-base-size
-                (nucleo-completion--initial-completion-candidates
-                 prefix table pred regexp-list))))
+                (all-completions prefix table pred))))
+    ;; Splitting copies dotted lists.  A proper list may still belong to
+    ;; the table when a prefix requires us to append a base-size marker.
+    (when (and (null base-size) (not (string-empty-p prefix)))
+      (setq all (copy-sequence all)))
     (nucleo-completion--with-base-size prefix all base-size)))
 
 (defun nucleo-completion--all-completions-filtered
@@ -3136,19 +2848,10 @@ PREFIX, TABLE, and PRED describe the active completion field."
          (lazy-hilit-p (bound-and-true-p completion-lazy-hilit))
          (need-full-scores
           (and lazy-hilit-p nucleo-completion-highlight-score-bands))
-         (external-completion-regexp-list completion-regexp-list)
          (context (nucleo-completion--completion-context
-                   table pred external-completion-regexp-list))
-         (initial-regexp-list-data
-          (nucleo-completion--initial-regexp-list-data
-           prefix pattern table pred module-p expanded-regexp-p
-           external-completion-regexp-list))
-         (completion-regexp-list (car initial-regexp-list-data))
-         (generated-regexp-list-p (cdr initial-regexp-list-data))
-         (initial-data
-          (nucleo-completion--initial-completion-data
-           prefix pattern table pred completion-regexp-list
-           generated-regexp-list-p)))
+                   table pred completion-regexp-list))
+         (initial-data (nucleo-completion--initial-completion-data
+                        prefix table pred)))
     (pcase-let ((`(,all . ,base-size) initial-data))
       (unless (equal prefix nucleo-completion--current-prefix)
         (nucleo-completion--clear-completion-state prefix nil))
@@ -3161,7 +2864,7 @@ PREFIX, TABLE, and PRED describe the active completion field."
         (if all
             (progn
               (nucleo-completion--record-current-result
-               prefix pattern all context base-size)
+               prefix pattern all context base-size top-info)
               (nucleo-completion--highlight-completions
                pattern all top-info max-score highlight-limit lazy-hilit-p))
           (nucleo-completion--reset-completion-state))
@@ -3186,8 +2889,7 @@ See `completion-all-completions' for the semantics of PRED and POINT."
        ((nucleo-completion--flex-nospace-p pattern)
         (nucleo-completion--reset-completion-state))
        ((string= pattern "")
-        (nucleo-completion--all-completions-empty-pattern
-         prefix table pred completion-regexp-list))
+        (nucleo-completion--all-completions-empty-pattern prefix table pred))
        (t
         (nucleo-completion--with-completion-pass-caches
           (nucleo-completion--all-completions-filtered
@@ -3233,98 +2935,28 @@ interrupt expensive scoring."
   (put 'nucleo 'completion--adjust-metadata
        #'nucleo-completion-adjust-metadata))
 
-;;;; Incremental buffer search
+(defun nucleo-completion-unload-function ()
+  "Remove Nucleo's completion and Isearch registrations before unloading."
+  (when (and (default-boundp 'completion-lazy-hilit-fn)
+             (gethash (default-value 'completion-lazy-hilit-fn)
+                      nucleo-completion--highlight-callbacks))
+    (setq-default completion-lazy-hilit-fn nil))
+  (dolist (feature '(nucleo-completion-isearch nucleo-completion-install))
+    (when (featurep feature)
+      (unload-feature feature)))
+  (setq completion-styles-alist
+        (cl-remove-if
+         (lambda (style)
+           (and (eq (car style) 'nucleo)
+                (eq (nth 1 style) #'nucleo-completion-try-completion)
+                (eq (nth 2 style) #'nucleo-completion-all-completions)))
+         completion-styles-alist))
+  (when (eq (get 'nucleo 'completion--adjust-metadata)
+            #'nucleo-completion-adjust-metadata)
+    (put 'nucleo 'completion--adjust-metadata nil))
+  nil)
 
-(defvar nucleo-completion--isearch-regexp-cache nil
-  "Most recent language regexp, shared by Isearch and lazy highlighting.")
-
-;;;###autoload
-(define-minor-mode nucleo-completion-isearch-mode
-  "Automatically expand readings in ordinary Isearch.
-The available languages are set by `nucleo-completion-languages'."
-  :global t
-  :group 'nucleo-completion
-  (if nucleo-completion-isearch-mode
-      (progn
-        (add-hook 'isearch-mode-hook #'nucleo-completion--isearch-enable-expansion)
-        (advice-add 'isearch-search-and-update :before
-                    #'nucleo-completion--isearch-retry)
-        (advice-add 'isearch-update-from-string-properties :around
-                    #'nucleo-completion--isearch-restore-properties))
-    (remove-hook 'isearch-mode-hook #'nucleo-completion--isearch-enable-expansion)
-    (advice-remove 'isearch-search-and-update #'nucleo-completion--isearch-retry)
-    (advice-remove 'isearch-update-from-string-properties
-                   #'nucleo-completion--isearch-restore-properties)
-    (setq nucleo-completion--isearch-regexp-cache nil)))
-
-(defun nucleo-completion--module-supports-isearch-p ()
-  "Return non-nil when the loaded module supports Isearch expansion."
-  (and (nucleo-completion--module-ready-p)
-       (fboundp 'nucleo-completion-isearch-regexp)))
-
-(defun nucleo-completion--isearch-enable-expansion ()
-  "Enable language expansion for a literal Isearch when available."
-  (when (and (not isearch-regexp)
-             (not isearch-regexp-function)
-             nucleo-completion-languages
-             (nucleo-completion--module-supports-isearch-p))
-    (setq isearch-regexp-function #'nucleo-completion--isearch-regexp)))
-
-(defun nucleo-completion--isearch-restore-properties (restore string)
-  "Call RESTORE for STRING while retaining automatic language expansion."
-  (let ((expand (and isearch-mode
-                     (eq isearch-regexp-function
-                         #'nucleo-completion--isearch-regexp))))
-    (prog1 (funcall restore string)
-      ;; Literal history entries store a nil `isearch-regexp-function'.
-      (when expand
-        (nucleo-completion--isearch-enable-expansion)))))
-
-(defun nucleo-completion--isearch-regexp (query &optional _lax)
-  "Return an Isearch regexp for literal QUERY and its language readings."
-  (let ((literal (regexp-quote query)))
-    (if (and nucleo-completion-isearch-mode
-             (not (string-empty-p query))
-             (nucleo-completion--module-supports-isearch-p))
-        (let* ((minimum (nucleo-completion--regexp-minimum-term-length))
-               (key (list query (copy-sequence nucleo-completion-languages)
-                          minimum case-fold-search
-                          (symbol-function 'nucleo-completion-isearch-regexp))))
-          (unless (equal key (car nucleo-completion--isearch-regexp-cache))
-            (setq nucleo-completion--isearch-regexp-cache
-                  (cons key (nucleo-completion--isearch-expand query literal minimum))))
-          (cdr nucleo-completion--isearch-regexp-cache))
-      literal)))
-
-(defun nucleo-completion--isearch-expand (query literal minimum)
-  "Add language alternatives for QUERY to LITERAL, subject to MINIMUM."
-  (let ((regexp literal)
-        (search-spaces-regexp nil))
-    (dolist (language nucleo-completion-languages regexp)
-      (when (or (>= (length query) minimum)
-                (and (eq language 'korean) (= minimum 2)
-                     (= (length query) 1) (<= ?가 (aref query 0) ?힣)))
-        (when-let* ((expansion (ignore-errors
-                                 (nucleo-completion-isearch-regexp language query)))
-                    ((and (stringp expansion) (not (string-empty-p expansion))))
-                    (combined (concat "\\(?:" regexp "\\|\\(?:" expansion "\\)\\)")))
-          ;; Emacs can reject a combined regexp even when each expansion
-          ;; fits the native module's size limit.
-          (when (nucleo-completion--valid-regexp-p combined)
-            (setq regexp combined)))))))
-
-(put 'nucleo-completion--isearch-regexp 'isearch-message-prefix "Nucleo ")
-
-(defun nucleo-completion--isearch-retry ()
-  "Retry Isearch when extending the input may produce a new reading."
-  (when (and isearch-mode
-             (eq isearch-regexp-function #'nucleo-completion--isearch-regexp))
-    ;; Isearch skips extensions of a failed literal query.  A new reading
-    ;; can match even after failure, or before the previous match.
-    (goto-char (max (point-min) (min (point-max) isearch-barrier)))
-    (setq isearch-success t isearch-adjusted t)))
-
-(nucleo-completion--maybe-prompt-module-install)
-
+;; The installer requires this feature even when the load-time prompt calls it.
 (provide 'nucleo-completion)
+(nucleo-completion--maybe-prompt-module-install)
 ;;; nucleo-completion.el ends here

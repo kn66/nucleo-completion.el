@@ -58,6 +58,14 @@ jobs:
               (unless (fboundp (quote module-load))
                 (error "Emacs was built without dynamic module support")))'
 
+      - name: Run ERT without the Rust module
+        run: |
+          emacs -Q --batch -L . -L test \
+            --eval '(setq user-emacs-directory (file-name-as-directory (make-temp-file "emacs-" t)))' \
+            -l test/nucleo-completion-tests.el \
+            --eval '(when (featurep (quote nucleo-completion-module)) (error "Rust module unexpectedly loaded"))' \
+            -f ert-run-tests-batch-and-exit
+
       - name: Build Rust module
         run: cargo build --release
 
@@ -68,19 +76,27 @@ jobs:
         run: cargo clippy --all-targets -- -D warnings
 
       - name: Byte compile Elisp
-        run: emacs -Q --batch -L . -L target/release --eval '(setq byte-compile-error-on-warn t)' --eval '(byte-compile-file "nucleo-completion.el")'
+        run: |
+          emacs -Q --batch -L . -L target/release --eval '(setq byte-compile-error-on-warn t)' \
+            -f batch-byte-compile nucleo-completion.el nucleo-completion-*.el
 
       - name: Check Elisp documentation
-        run: emacs -Q --batch -L . --eval '(progn (require (quote checkdoc)) (unless (checkdoc-file "nucleo-completion.el") (kill-emacs 1)))'
+        run: |
+          emacs -Q --batch -L . -l checkdoc --eval '
+            (dolist (file (file-expand-wildcards "nucleo-completion*.el"))
+              (unless (checkdoc-file file) (kill-emacs 1)))'
 
       - name: Check Elisp declarations
-        run: emacs -Q --batch -L . --eval '(when (check-declare-file "nucleo-completion.el") (kill-emacs 1))'
+        run: |
+          emacs -Q --batch -L . --eval '
+            (dolist (file (file-expand-wildcards "nucleo-completion*.el"))
+              (when (check-declare-file file) (kill-emacs 1)))'
 
-      - name: Run ERT
+      - name: Run ERT with the Rust module
         run: |
           emacs -Q --batch -L . -L target/release -L test \
             -l test/nucleo-completion-tests.el \
-            --eval '(unless (featurep (quote nucleo-completion-module)) (error "Rust module did not load"))' \
+            --eval '(unless (nucleo-completion--module-ready-p) (error "Rust module missing or incompatible"))' \
             -f ert-run-tests-batch-and-exit
 
       - name: Test release publication

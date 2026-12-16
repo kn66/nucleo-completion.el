@@ -1407,6 +1407,40 @@ mod tests {
         );
     }
 
+    fn assert_native_match(query: &str, text: &str, expected: Option<Vec<u32>>) {
+        let pattern = Pattern::parse(query, CaseMatching::Respect, Normalization::Smart);
+        with_matcher(|matcher| {
+            let score = pattern.score(Utf32Str::new(text, &mut Vec::new()), matcher);
+            assert_eq!(score.is_some(), expected.is_some(), "{query:?} on {text:?}");
+            assert_eq!(
+                matched_indices(&pattern, text, matcher),
+                expected,
+                "{query:?} on {text:?}"
+            );
+        });
+    }
+
+    #[test]
+    fn unicode_substring_matches_at_last_possible_position() {
+        assert_native_match("'東京", "東京都東京", Some(vec![0, 1]));
+        assert_native_match("'東京", "新東京", Some(vec![1, 2]));
+        assert_native_match("'ab", "新ab", Some(vec![1, 2]));
+    }
+
+    #[test]
+    fn unicode_exclusion_rejects_terminal_substring() {
+        assert_native_match("!東京", "新東京", None);
+        assert_native_match("!東京", "新東西", Some(vec![]));
+    }
+
+    #[test]
+    fn case_sensitive_ascii_prefix_and_suffix_match_longer_candidates() {
+        assert_native_match("^Foo", "FooBar", Some(vec![0, 1, 2]));
+        assert_native_match("Bar$", "FooBar", Some(vec![3, 4, 5]));
+        assert_native_match("^foo", "FooBar", None);
+        assert_native_match("bar$", "FooBar", None);
+    }
+
     #[test]
     fn matched_indices_returns_sorted_unique_positions() {
         let pattern = Pattern::parse("foo", CaseMatching::Respect, Normalization::Smart);

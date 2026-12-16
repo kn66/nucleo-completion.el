@@ -34,25 +34,27 @@ On Emacs 29 or newer, you can also install directly from the repository with
      :url "https://github.com/kn66/nucleo-completion.el"))
 #+end_src
 
-Then enable the completion style:
+After installation, add the following line to your init file.  The package
+autoloads register the ~nucleo~ style.  Emacs loads ~nucleo-completion~ when
+it first tries that style.
 
 #+begin_src emacs-lisp
-  (require 'nucleo-completion)
   (add-to-list 'completion-styles 'nucleo)
 #+end_src
 
-Or configure it with ~use-package~ after installing it:
+Alternatively, use ~use-package~ with ~:defer t~.  Enable the style in ~:init~
+so Emacs can select it before the package loads.  The optional sorting and
+highlighting settings in ~:config~ take effect on first use.
 
 #+begin_src emacs-lisp
   (use-package nucleo-completion
-    :config
-    ;; Optional: install and load the Rust module when it is missing.
-    (nucleo-completion-ensure-module)
-
+    :defer t
+    :init
     (setq completion-styles '(nucleo basic))
     (add-to-list 'completion-category-overrides
                  '(eglot-capf (styles nucleo basic)))
 
+    :config
     (setq nucleo-completion-sort-ties-by-length t
           nucleo-completion-sort-ties-alphabetically t
           nucleo-completion-sort-ties-by-history t
@@ -63,13 +65,50 @@ The package works without a Rust dynamic module by using a simple Emacs Lisp
 fallback matcher.  The fallback filters candidates and applies configured tie
 sorting across all fallback matches, but it does not apply Rust-backed scoring.
 
-To use a local checkout, add the package directory to ~load-path~:
+For a manual installation, keep ~nucleo-completion.el~,
+~nucleo-completion-install.el~, and ~nucleo-completion-isearch.el~ together.
+Emacs loads the installer and Isearch support on demand.  If you use a local
+checkout without generated autoloads, load the package explicitly to register
+the style.
 
 #+begin_src emacs-lisp
   (add-to-list 'load-path "/path/to/nucleo-completion.el")
   (require 'nucleo-completion)
   (add-to-list 'completion-styles 'nucleo)
 #+end_src
+
+* Search syntax
+
+Use a space to separate search terms in both matchers.  Each term must
+match, in any order.  Within a fuzzy term, the characters must appear in
+order but can have gaps.
+
+These examples use the candidates ~foo-bar~, ~foo-baz~, and ~bar-foo~ with
+language and regexp expansion disabled.  The table shows which candidates
+match, regardless of ranking.
+
+| Query                       | Rust module          | Emacs Lisp fallback  |
+|-----------------------------+----------------------+----------------------|
+| ~fb~                        | ~foo-bar~, ~foo-baz~ | ~foo-bar~, ~foo-baz~ |
+| ~^foo~                      | ~foo-bar~, ~foo-baz~ | No matches           |
+| ~foo$~                      | ~bar-foo~            | No matches           |
+| ~foo bar~                   | ~foo-bar~, ~bar-foo~ | ~foo-bar~, ~bar-foo~ |
+| ~foo !bar~                  | ~foo-baz~            | No matches           |
+| ~foo~ then a tab then ~bar~ | No matches           | ~foo-bar~, ~bar-foo~ |
+
+With the Rust module, ~^foo~ matches a prefix and ~foo$~ matches a suffix.
+The term ~!bar~ excludes candidates containing ~bar~ anywhere, including
+at the end of ~検索bar~.  The fallback treats ~^~, ~$~ and ~!~ as ordinary
+characters.  The fallback splits terms on whitespace, including tabs.
+The Rust module treats a tab as part of the term.
+
+If ~completion-flex-nospace~ is non-nil, the style rejects queries
+containing whitespace before either matcher runs.
+
+For file names, ~completion-ignored-extensions~ affects what Emacs inserts.
+For example, if you ignore ~.elc~, both ~foo.el~ and ~fuel.elc~ appear for
+~fel~, but completing the input inserts ~foo.el~.  If all matches have
+ignored extensions, Emacs still offers them for insertion.
 
 * Rust Dynamic Module
 
@@ -100,7 +139,9 @@ process may still use them.  Existing installations with the original fixed
 filename remain loadable.  Updating an installed file still requires an Emacs
 restart; dynamic modules cannot be unloaded in the current process.
 
-To opt in to automatic install from your configuration, call:
+To install the module automatically on first use, add this call to the
+~:config~ block above.  Calling it directly in your init file loads the
+package at startup.
 
 #+begin_src emacs-lisp
   (nucleo-completion-ensure-module)
@@ -124,7 +165,7 @@ To pin a release, set ~nucleo-completion-module-release-tag~ to a tag string
 before installing:
 
 #+begin_src emacs-lisp
-  (setq nucleo-completion-module-release-tag "v0.1.20")
+  (setq nucleo-completion-module-release-tag "v0.1.21")
 #+end_src
 
 When a module from an older installed release is loaded as a fallback, a warning
@@ -165,12 +206,26 @@ Rust 1.85 or newer is required by the pinned Migemo dependency.
 The loader also checks ~target/release~ and ~target/debug~, so no extra
 ~load-path~ entry is required when building inside the package directory.
 
+To test a local build even when a prebuilt module is installed, set
+~nucleo-completion-module-file~ before loading the package.  For example,
+on Linux, use the path to your checkout's release build.
+
+#+begin_src emacs-lisp
+  (setq nucleo-completion-module-file
+        "~/Projects/nucleo-completion.el/target/release/libnucleo_completion_module.so")
+  (require 'nucleo-completion)
+#+end_src
+
+Emacs tries only that file and skips automatic installation prompts.
+If loading fails, check ~*Messages*~ or ~nucleo-completion-module-load-errors~.
+Set the option to ~nil~ to restore automatic discovery.  Restart Emacs
+to switch builds after loading a module.
+
 Emacs must be built with dynamic module support. You can check this with
 ~(functionp 'module-load)~.
 
 CI installs the minimum supported Emacs 29.1 explicitly and also tests a newer distribution version.
-Both jobs verify the selected Emacs version and dynamic module support before
-running the checks.
+Both jobs run ERT first with the Lisp fallback and then with the Rust module.
 
 * Prebuilt Release Assets
 
@@ -186,7 +241,7 @@ automatically after every push to ~main~.  It builds modules named
 
 After validation and all four platform-specific load checks succeed, the
 workflow automatically publishes a GitHub Release named after the Cargo package
-version, for example ~v0.1.20~.  The release includes the four modules, their
+version, for example ~v0.1.21~.  The release includes the four modules, their
 checksums, and license notices.  The module installer downloads these published
 Release assets, so no manual release step is needed for a new package version.
 

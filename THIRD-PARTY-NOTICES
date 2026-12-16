@@ -1,9 +1,14 @@
-Bundled language search components
-==================================
+Bundled search components
+=========================
 
 nucleo-completion is distributed under GPL-3.0-or-later (see LICENSE).
-The following additional components and data are used for language search.
 Original notices and license texts are preserved under LICENSES/.
+
+Native matcher:
+  nucleo-matcher 0.3.1 by Pascal Kuthe
+  https://github.com/helix-editor/nucleo
+  Vendored with two range fixes. See vendor/nucleo-matcher/README.nucleo.
+  MPL-2.0: LICENSES/nucleo-matcher-MPL-2.0
 
 Japanese expansion engine:
   rustmigemo 0.1.7-dev.0

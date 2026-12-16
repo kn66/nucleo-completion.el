@@ -1,0 +1,14 @@
+Vendored from the nucleo-matcher 0.3.1 crate by Pascal Kuthe.
+https://github.com/helix-editor/nucleo/tree/355938f0eeeeec040c02b93b8105aa508e6922b5/matcher
+Crate SHA256 bf33f538733d1a5a3494b836ba913207f14d9d4a1d3cd67030c5061bdd2cac85
+
+The published Cargo.toml, README.md and src/ are included. The MPL-2.0
+license is in LICENSES/nucleo-matcher-MPL-2.0 at the repository root.
+
+Two lines differ from upstream. In src/exact.rs the Unicode substring
+search includes the last possible start position so that a terminal
+match also triggers exclusion. In src/lib.rs the case-sensitive ASCII
+comparison uses the requested range so a prefix or suffix can match
+a longer candidate.
+
+Run the regression tests with `cargo test --lib` at the repository root.

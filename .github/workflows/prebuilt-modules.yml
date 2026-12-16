@@ -71,13 +71,21 @@ jobs:
         run: cargo clippy --all-targets -- -D warnings
 
       - name: Byte compile Elisp
-        run: emacs -Q --batch -L . -L target/release --eval '(setq byte-compile-error-on-warn t)' --eval '(byte-compile-file "nucleo-completion.el")'
+        run: |
+          emacs -Q --batch -L . -L target/release --eval '(setq byte-compile-error-on-warn t)' \
+            -f batch-byte-compile nucleo-completion.el nucleo-completion-*.el
 
       - name: Check Elisp documentation
-        run: emacs -Q --batch -L . --eval '(progn (require (quote checkdoc)) (unless (checkdoc-file "nucleo-completion.el") (kill-emacs 1)))'
+        run: |
+          emacs -Q --batch -L . -l checkdoc --eval '
+            (dolist (file (file-expand-wildcards "nucleo-completion*.el"))
+              (unless (checkdoc-file file) (kill-emacs 1)))'
 
       - name: Check Elisp declarations
-        run: emacs -Q --batch -L . --eval '(when (check-declare-file "nucleo-completion.el") (kill-emacs 1))'
+        run: |
+          emacs -Q --batch -L . --eval '
+            (dolist (file (file-expand-wildcards "nucleo-completion*.el"))
+              (when (check-declare-file file) (kill-emacs 1)))'
 
       - name: Run ERT
         run: emacs -Q --batch -L . -L target/release -L test -l test/nucleo-completion-tests.el -f ert-run-tests-batch-and-exit

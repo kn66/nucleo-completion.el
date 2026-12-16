@@ -1,6 +1,6 @@
 [package]
 name = "nucleo-completion-module"
-version = "0.1.20"
+version = "0.1.21"
 edition = "2021"
 rust-version = "1.85"
 license = "GPL-3.0-or-later"
@@ -15,7 +15,7 @@ path = "vendor/rustmigemo/tests/boundaries.rs"
 
 [dependencies]
 emacs = "0.21"
-nucleo-matcher = "0.3"
+nucleo-matcher = { path = "vendor/nucleo-matcher", version = "0.3.1" }
 regex = "=1.13.1"
 pinyin = { version = "0.11", default-features = false, features = ["plain", "heteronym", "with_tone_num_end"] }
 rustmigemo = { path = "vendor/rustmigemo", version = "0.1.7-dev.0" }
