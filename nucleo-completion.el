@@ -2785,51 +2785,22 @@ The callback retains only this result's pass caches and settings."
     (setq nucleo-completion--lazy-highlight
           (cons needle completion-lazy-hilit-fn))))
 
-(defun nucleo-completion--highlight-eager
-    (needle all top-info max-score highlight-limit)
-  "Eagerly highlight up to HIGHLIGHT-LIMIT candidates in ALL.
-NEEDLE is the current completion pattern.  TOP-INFO and MAX-SCORE
-provide score and index data when available."
-  (let ((info-hash (and top-info
-                        (nucleo-completion--top-info-hash top-info)))
-        (cell all)
-        (remaining highlight-limit))
-    (while (and (> remaining 0) cell)
-      (let* ((candidate (car cell))
-             (info (and info-hash (gethash candidate info-hash)))
-             (score (and info
-                         (nucleo-completion--top-info-score info)))
-             (indices (and info
-                           (nucleo-completion--top-info-indices info))))
-        (unless score
-          (setq score (nucleo-completion--candidate-score candidate)))
-        (when (and (nucleo-completion--score-band-needs-exact-cache-p
-                    score max-score)
-                   (not nucleo-completion--exact-word-regexp-cache))
-          (setq nucleo-completion--exact-word-regexp-cache
-                (make-hash-table :test #'equal)))
-        (setcar cell
-                (nucleo-completion--highlight-candidate
-                 needle (copy-sequence candidate) score max-score indices)))
-      (setq cell (cdr cell)
-            remaining (1- remaining))))
-  all)
-
 (defun nucleo-completion--highlight-completions
     (needle all top-info max-score highlight-limit lazy-hilit-p)
   "Apply lazy or eager highlighting setup to ALL.
 NEEDLE is the current completion pattern.  TOP-INFO, MAX-SCORE,
 and HIGHLIGHT-LIMIT provide module metadata.  LAZY-HILIT-P
 selects lazy highlighting."
-  (cond
-   (lazy-hilit-p
-    (nucleo-completion--install-lazy-highlight
-     needle top-info max-score)
-    all)
-   ((and (> highlight-limit 0) all)
-    (nucleo-completion--highlight-eager
-     needle all top-info max-score highlight-limit))
-   (t all)))
+  ;; Like flex, use the same callback for eager and lazy highlighting.
+  (nucleo-completion--install-lazy-highlight
+   needle (and (or lazy-hilit-p (> highlight-limit 0)) top-info) max-score)
+  (unless lazy-hilit-p
+    (let ((cell all))
+      (while (and cell (> highlight-limit 0))
+        (setcar cell (funcall completion-lazy-hilit-fn (car cell)))
+        (setq cell (cdr cell)
+              highlight-limit (1- highlight-limit)))))
+  all)
 
 (defun nucleo-completion--with-base-size (prefix all &optional base-size)
   "Return ALL with PREFIX and optional BASE-SIZE marker applied."
