@@ -22,6 +22,9 @@
 
 ;;; Code:
 
+;; Emacs 29 lacks the lazy highlighting API.  Supply both UI variables
+;; here so lexical test bindings are visible to the completion style.
+(defvar completion-lazy-hilit nil)
 (defvar completion-lazy-hilit-fn nil
   "Function used by completion UIs to lazily highlight candidates.")
 
@@ -935,8 +938,14 @@ The stub returns TRIPLES wrapped as a module-result bundle."
                       nucleo-completion-module-install-policy))
       (should (member (list symbol 'custom-variable) members)))))
 
-(ert-deftest nucleo-completion-lazy-highlight-variable-is-special-test ()
-  (should (special-variable-p 'completion-lazy-hilit)))
+(ert-deftest nucleo-completion-lazy-highlight-dynamic-binding-test ()
+  (let ((completion-lazy-hilit t)
+        (completion-lazy-hilit-fn nil))
+    (let ((candidate (car (nucleo-completion-all-completions "fo" '("foo")))))
+      (should-not (get-text-property 0 'face candidate))
+      (should (get-text-property 0 'face
+                                 (funcall completion-lazy-hilit-fn
+                                          (copy-sequence candidate)))))))
 
 (ert-deftest nucleo-completion-removed-optimization-options-test ()
   (dolist (symbol '(nucleo-completion-persistent-regexp-cache-size
@@ -2478,17 +2487,24 @@ The stub returns TRIPLES wrapped as a module-result bundle."
     (should-not nucleo-completion--current-result)
     (should-not completion-lazy-hilit-fn)))
 
-(ert-deftest nucleo-completion-unquoted-refinement-test ()
-  "Progressive refinement should use the text before quoting, like flex."
+(ert-deftest nucleo-completion-quoted-table-test ()
+  "Return the representation requested by the quoting table."
   (let* ((completion-styles '(nucleo))
          (table (completion-table-with-quoting
                  '("café") #'identity
                  (lambda (pos _input)
                    (cons pos (lambda (text) (string-replace "é" "%C3%A9" text))))))
-         (quoted (car (completion-all-completions "ca" table nil 2)))
-         (candidates (list "other" quoted)))
+         (quoted (car (completion-all-completions "ca" table nil 2))))
     (should (equal quoted "caf%C3%A9"))
-    (should (equal (get-text-property 0 'completion--unquoted quoted) "café"))
+    (when (>= emacs-major-version 31)
+      (should (equal (get-text-property 0 'completion--unquoted quoted) "café")))))
+
+(ert-deftest nucleo-completion-unquoted-refinement-test ()
+  "Progressive refinement should use the text before quoting, like flex."
+  ;; Emacs 29's completion-table-with-quoting does not set this property.
+  (let* ((completion-styles '(nucleo))
+         (quoted (propertize "caf%C3%A9" 'completion--unquoted "café"))
+         (candidates (list "other" quoted)))
     (should (equal (completion-try-completion "fé" candidates nil 2) '("café" . 4)))
     (let ((matches (completion-all-completions "fé" candidates nil 2)))
       (should (equal matches '("café")))

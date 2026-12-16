@@ -2324,7 +2324,7 @@ The return value has the shape (ALL BUNDLE TOP-INFO FULL-SCORES)."
                (:constructor nucleo-completion--make-context))
   "Source and filtering settings for an interrupt-reusable result."
   table predicate regexp-list ignore-case regexp-functions languages expanders
-  regexp-minimum-term-length sort-history sort-length sort-alphabetically
+  minimum-term-length sort-history sort-length sort-alphabetically
   regexp-priority migemo-dictionaries insertion-snapshot)
 
 (defconst nucleo-completion--insertion-snapshot-limit 256
@@ -2371,7 +2371,7 @@ INSERTION-SNAPSHOT when comparing display settings."
    :languages (copy-sequence nucleo-completion-languages)
    :expanders (nucleo-completion--regexp-expanders)
    :migemo-dictionaries (nucleo-completion--migemo-dictionaries)
-   :regexp-minimum-term-length (nucleo-completion--regexp-minimum-term-length)
+   :minimum-term-length (nucleo-completion--regexp-minimum-term-length)
    :sort-history nucleo-completion-sort-ties-by-history
    :sort-length nucleo-completion-sort-ties-by-length
    :sort-alphabetically nucleo-completion-sort-ties-alphabetically
