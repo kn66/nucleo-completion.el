@@ -2585,6 +2585,19 @@ The stub returns TRIPLES wrapped as a module-result bundle."
       (should-not (nucleo-completion-try-completion
                    query (list run) nil (length query))))))
 
+(ert-deftest nucleo-completion-try-fallback-after-flex-regexp-error-test ()
+  "A regexp size limit in Flex must not discard a valid fuzzy match."
+  (cl-letf (((symbol-function 'nucleo-completion--module-ready-p)
+             (lambda () nil))
+            ;; Newer Emacs versions can match without building this regexp.
+            ((symbol-function 'completion-flex-try-completion)
+             (lambda (&rest _)
+               (signal 'invalid-regexp '("Regular expression too big")))))
+    (should (equal (nucleo-completion-try-completion
+                    "fb" '("foo" "foobar" "bar") nil 2)
+                   '("foobar" . 6)))
+    (should-not (nucleo-completion-try-completion "fb" '("foo" "bar") nil 2))))
+
 (ert-deftest nucleo-completion-list-table-respects-external-regexp-list-test ()
   (let ((completion-ignore-case nil)
         (completion-regexp-list '("bar")))

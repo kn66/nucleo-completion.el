@@ -2734,7 +2734,11 @@ semantics."
                  (flex-result
                   (unless (or module-p expanded-regexp-p
                               (cdr (nucleo-completion--terms pattern)))
-                    (completion-flex-try-completion string table pred point))))
+                    ;; Regexp-based Flex can exceed Emacs's regexp size
+                    ;; limit on long terms.  Fall back to linear matching.
+                    (condition-case nil
+                        (completion-flex-try-completion string table pred point)
+                      (invalid-regexp nil)))))
             (if flex-result
                 (progn
                   (nucleo-completion--clear-completion-state prefix t)
