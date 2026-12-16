@@ -314,6 +314,9 @@ never prompts."
 (defvar-local nucleo-completion--current-result nil
   "Most recent unbased completion result produced during filtering.")
 
+(defvar-local nucleo-completion--lazy-highlight nil
+  "Pattern and callback for the minibuffer's lazy result, as (NEEDLE . FUNCTION).")
+
 (defvar-local nucleo-completion--current-prefix ""
   "Prefix corresponding to `nucleo-completion--current-result'.")
 
@@ -2254,7 +2257,7 @@ building the regexp list."
 (defun nucleo-completion--initial-completion-list-fast-path-p
     (prefix needle table pred regexp-list
             &optional generated-regexp-list-p)
-  "Return non-nil when TABLE can be used without `all-completions'.
+  "Return non-nil if a string-only TABLE could skip `all-completions'.
 PREFIX, NEEDLE, PRED, and REGEXP-LIST describe the current
 completion request.
 GENERATED-REGEXP-LIST-P means REGEXP-LIST only contains regexps
@@ -2266,16 +2269,10 @@ that Nucleo will apply during its own fallback filtering."
            (null regexp-list))))
 
 (defun nucleo-completion--initial-completion-candidates
-    (prefix needle table pred regexp-list)
-  "Return completion candidates before Nucleo filtering.
-PREFIX, NEEDLE, TABLE, and PRED have the same meaning as in
-`nucleo-completion--all-completions-1'.  REGEXP-LIST is the
-currently effective `completion-regexp-list'."
-  (if (nucleo-completion--initial-completion-list-fast-path-p
-       prefix needle table pred regexp-list)
-      table
-    (let ((completion-regexp-list regexp-list))
-      (all-completions prefix table pred))))
+    (prefix table pred regexp-list)
+  "Collect candidates for PREFIX from TABLE with PRED and REGEXP-LIST."
+  (let ((completion-regexp-list regexp-list))
+    (all-completions prefix table pred)))
 
 (defun nucleo-completion--initial-completion-data
     (prefix needle table pred regexp-list &optional generated-regexp-list-p)
@@ -2286,12 +2283,14 @@ Plain list tables cannot carry an `all-completions' base-size
 tail marker, so the fast path avoids an extra full-list scan.
 GENERATED-REGEXP-LIST-P means REGEXP-LIST only contains regexps
 that Nucleo will apply during its own fallback filtering."
-  (if (nucleo-completion--initial-completion-list-fast-path-p
-       prefix needle table pred regexp-list generated-regexp-list-p)
+  ;; Emacs allows strings, symbols and alist entries in the same table.
+  (if (and (nucleo-completion--initial-completion-list-fast-path-p
+            prefix needle table pred regexp-list generated-regexp-list-p)
+           (cl-every #'stringp table))
       (cons table nil)
     (nucleo-completion--split-base-size
      (nucleo-completion--initial-completion-candidates
-      prefix needle table pred regexp-list))))
+      prefix table pred regexp-list))))
 
 (defun nucleo-completion--completion-list-base-size (candidates)
   "Return CANDIDATES' base-size marker, or nil."
@@ -2719,6 +2718,7 @@ FILTERING-P becomes the new value of
         nucleo-completion--current-pattern nil
         nucleo-completion--current-base-size nil
         nucleo-completion--current-context nil
+        nucleo-completion--lazy-highlight nil
         nucleo-completion--current-result nil)
   (when (boundp 'completion-lazy-hilit-fn)
     (setq completion-lazy-hilit-fn nil)))
@@ -2780,7 +2780,10 @@ The callback retains only this result's pass caches and settings."
               (let ((nucleo-completion--exact-word-regexp-cache
                      exact-word-regexp-cache))
                 (nucleo-completion--highlight-candidate
-                 needle (copy-sequence candidate) score max-score indices)))))))
+                 needle (copy-sequence candidate) score max-score indices))))))
+  (when (and completion-lazy-hilit (minibufferp))
+    (setq nucleo-completion--lazy-highlight
+          (cons needle completion-lazy-hilit-fn))))
 
 (defun nucleo-completion--highlight-eager
     (needle all top-info max-score highlight-limit)
@@ -2964,7 +2967,12 @@ return STRING unchanged at POINT to indicate that matches exist."
      (t
       (let ((common (try-completion "" plain-candidates)))
         (if (and (stringp common)
-                 (> (length common) (length pattern)))
+                 (> (length common) (length pattern))
+                 (or (string-prefix-p pattern common completion-ignore-case)
+                     (let ((case-fold-search completion-ignore-case))
+                       (nucleo-completion--regexp-match-p
+                        (nucleo-completion--term-regexp-groups pattern)
+                        common))))
             (cons (concat prefix common suffix)
                   (+ (length prefix) (length common)))
           (cons string point)))))))
@@ -3143,7 +3151,7 @@ REGEXP-LIST is the caller's `completion-regexp-list'."
   (pcase-let ((`(,all . ,base-size)
                (nucleo-completion--split-base-size
                 (nucleo-completion--initial-completion-candidates
-                 prefix "" table pred regexp-list))))
+                 prefix table pred regexp-list))))
     (nucleo-completion--with-base-size prefix all base-size)))
 
 (defun nucleo-completion--all-completions-filtered
@@ -3183,12 +3191,19 @@ PREFIX, TABLE, and PRED describe the active completion field."
             (progn
               (nucleo-completion--record-current-result
                prefix pattern all context base-size)
-              (setq all (nucleo-completion--highlight-completions
-                         pattern all top-info max-score
-                         highlight-limit lazy-hilit-p))
-              (nucleo-completion--with-base-size prefix all base-size))
-          (nucleo-completion--reset-completion-state)
-          nil)))))
+              (nucleo-completion--highlight-completions
+               pattern all top-info max-score highlight-limit lazy-hilit-p))
+          (nucleo-completion--reset-completion-state))
+        ;; Consult previews one line eagerly in the source buffer.  Even a
+        ;; miss clears the global callback Icomplete needs for its cached list.
+        (when-let* (((not lazy-hilit-p))
+                    ((null (cdr all)))
+                    (window (active-minibuffer-window))
+                    (saved (buffer-local-value 'nucleo-completion--lazy-highlight
+                                               (window-buffer window)))
+                    ((equal pattern (car saved))))
+          (setq completion-lazy-hilit-fn (cdr saved)))
+        (nucleo-completion--with-base-size prefix all base-size)))))
 
 (defun nucleo-completion--all-completions-1 (string table &optional pred point)
   "Get Nucleo completions of STRING in TABLE.

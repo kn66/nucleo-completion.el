@@ -1171,9 +1171,16 @@ The stub returns TRIPLES wrapped as a module-result bundle."
                     (setq seen-regexp-list completion-regexp-list)
                     '("foo" "bar"))))
       (should (equal (nucleo-completion--initial-completion-candidates
-                      "" "fo" #'table nil '("f.*o"))
+                      "" #'table nil '("f.*o"))
                      '("foo" "bar")))
       (should (equal seen-regexp-list '("f.*o"))))))
+
+(ert-deftest nucleo-completion-mixed-table-test ()
+  (let ((completion-styles '(nucleo))
+        (table '("alpha" ("alpha2" . 2) alpha3 "beta")))
+    (should (equal (sort (completion-all-completions "al" table nil 2)
+                         #'string<)
+                   '("alpha" "alpha2" "alpha3")))))
 
 (ert-deftest nucleo-completion-filter-test ()
   (let ((completion-ignore-case nil))
@@ -1862,7 +1869,7 @@ The stub returns TRIPLES wrapped as a module-result bundle."
         (nucleo-completion--current-result '("stale")))
     (cl-letf (((symbol-function
                 'nucleo-completion--initial-completion-candidates)
-               (lambda (_prefix _needle _table _pred _regexp-list)
+               (lambda (_prefix _table _pred _regexp-list)
                  (should-not nucleo-completion--filtering-p)
                  (should-not nucleo-completion--current-pattern)
                  (should-not nucleo-completion--current-context)
@@ -2156,6 +2163,14 @@ The stub returns TRIPLES wrapped as a module-result bundle."
          (md (completion-metadata "foo bar" table nil)))
     (should (equal (completion-try-completion "foo bar" table nil 7 md)
                    '("foo bar" . 7)))))
+
+(ert-deftest nucleo-completion-try-preserves-search-terms-test ()
+  (let ((completion-styles '(nucleo))
+        (table '("project-xz" "project-zx" "project-abc")))
+    (should (equal (completion-try-completion "x z" table nil 3)
+                   '("x z" . 3)))
+    (should (equal (completion-try-completion "p j" table nil 3)
+                   '("project-" . 8)))))
 
 (ert-deftest nucleo-completion-try-after-point-filter-test ()
   (let* ((completion-styles '(nucleo))
@@ -4272,6 +4287,39 @@ invocation."
         (should-not (get-text-property 0 'face (car all)))
         (should-not (get-text-property
                      0 'face (car nucleo-completion--current-result)))))))
+
+(ert-deftest nucleo-completion-lazy-highlight-survives-eager-preview-test ()
+  (skip-unless (and (fboundp 'completion-lazy-hilit)
+                    (nucleo-completion--module-ready-p)))
+  (let* ((completion-styles '(nucleo))
+         (completion-lazy-hilit t)
+         (completion-lazy-hilit-fn nil)
+         (nucleo-completion-highlight-score-bands t)
+         (window (minibuffer-window))
+         (all (with-current-buffer (window-buffer window)
+                (seq-take (completion-all-completions
+                           "req" '("request" "r---req" "rxxe----q") nil 3)
+                          3)))
+         (before (mapcar #'completion-lazy-hilit all)))
+    ;; The best match skips the first r.  Greedy matching would use it.
+    (should-not (memq 'completions-common-part
+                      (ensure-list (get-text-property 0 'face (cadr before)))))
+    (should (memq 'completions-common-part
+                  (ensure-list (get-text-property 4 'face (cadr before)))))
+    (should (memq 'nucleo-completion-low-score-face
+                  (ensure-list (get-text-property 0 'face (caddr before)))))
+    ;; Batch Emacs has a minibuffer window but no interactive reader.
+    (cl-letf (((symbol-function 'active-minibuffer-window) (lambda () window)))
+      (with-temp-buffer
+        (dolist (line '("request" "rxxe----q"))
+          (let ((completion-lazy-hilit nil))
+            (should (completion-all-completions "req" (list line) nil 3)))
+          (should (equal-including-properties
+                   before (mapcar #'completion-lazy-hilit all))))
+        (let ((completion-lazy-hilit nil))
+          (should-not (completion-all-completions "req" '("zzz") nil 3)))
+        (should (equal-including-properties
+                 before (mapcar #'completion-lazy-hilit all)))))))
 
 (ert-deftest nucleo-completion-lazy-score-band-uses-score-property-test ()
   (let ((completion-ignore-case nil)
