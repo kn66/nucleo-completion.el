@@ -133,7 +133,14 @@ jobs:
 
       - name: Install Emacs (macOS)
         if: runner.os == 'macOS'
-        run: brew install emacs
+        run: |
+          # The formula lacks Intel bottles.  The app ships a universal binary.
+          if [[ "$RUNNER_ARCH" == X64 ]]; then
+            brew install --cask emacs-app
+          else
+            brew install emacs
+          fi
+          emacs --version
 
       - name: Install Emacs (Windows)
         if: runner.os == 'Windows'
