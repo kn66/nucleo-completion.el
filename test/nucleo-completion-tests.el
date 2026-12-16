@@ -4321,6 +4321,19 @@ invocation."
         (should (equal-including-properties
                  before (mapcar #'completion-lazy-hilit all)))))))
 
+(ert-deftest nucleo-completion-eager-highlight-registers-current-pattern-test ()
+  (skip-unless (fboundp 'completion-lazy-hilit))
+  (with-temp-buffer
+    (let ((completion-styles '(nucleo))
+          (completion-lazy-hilit-fn nil)
+          (completion-lazy-hilit nil))
+      (completion-all-completions "q" '("req") nil 1)
+      (let* ((completion-lazy-hilit t)
+             (candidate (completion-lazy-hilit "req")))
+        (should-not (get-text-property 0 'face candidate))
+        (should (memq 'completions-common-part
+                      (ensure-list (get-text-property 2 'face candidate))))))))
+
 (ert-deftest nucleo-completion-lazy-score-band-uses-score-property-test ()
   (let ((completion-ignore-case nil)
         (completion-lazy-hilit t)
