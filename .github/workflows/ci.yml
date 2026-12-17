@@ -41,7 +41,8 @@ jobs:
         if: matrix.emacs == 'distro'
         run: |
           sudo apt-get update
-          sudo apt-get install -y emacs-nox
+          # check-declare-file reads the Lisp sources from emacs-el.
+          sudo apt-get install -y --no-install-recommends emacs-nox emacs-el
 
       - name: Verify Emacs version and module support
         env:

@@ -59,7 +59,8 @@ jobs:
       - name: Install Emacs
         run: |
           sudo apt-get update
-          sudo apt-get install -y emacs-nox
+          # check-declare-file reads the Lisp sources from emacs-el.
+          sudo apt-get install -y --no-install-recommends emacs-nox emacs-el
 
       - name: Build Rust module
         run: cargo build --release
@@ -90,6 +91,23 @@ jobs:
       - name: Run ERT
         run: emacs -Q --batch -L . -L target/release -L test -l test/nucleo-completion-tests.el -f ert-run-tests-batch-and-exit
 
+      - name: Verify Linux module loads
+        run: |
+          emacs -Q --batch -L . -L target/release \
+            -l nucleo-completion.el -l test/module-smoke-test.el
+
+      - name: Stage Linux module
+        run: |
+          bash .github/scripts/stage-module.sh x86_64-unknown-linux-gnu \
+            target/release/libnucleo_completion_module.so
+
+      - name: Upload Linux artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: nucleo-completion-x86_64-unknown-linux-gnu
+          path: dist/*
+          if-no-files-found: error
+
   build:
     name: ${{ matrix.target }}
     needs: validate
@@ -98,22 +116,15 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - os: ubuntu-latest
-            target: x86_64-unknown-linux-gnu
-            library: libnucleo_completion_module.so
-            extension: so
           - os: macos-15-intel
             target: x86_64-apple-darwin
             library: libnucleo_completion_module.dylib
-            extension: dylib
           - os: macos-15
             target: aarch64-apple-darwin
             library: libnucleo_completion_module.dylib
-            extension: dylib
           - os: windows-latest
             target: x86_64-pc-windows-msvc
             library: nucleo_completion_module.dll
-            extension: dll
 
     steps:
       - uses: actions/checkout@v4
@@ -124,12 +135,6 @@ jobs:
 
       - name: Build module
         run: cargo build --release --target ${{ matrix.target }}
-
-      - name: Install Emacs (Linux)
-        if: runner.os == 'Linux'
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y emacs-nox
 
       - name: Install Emacs (macOS)
         if: runner.os == 'macOS'
@@ -147,8 +152,8 @@ jobs:
         shell: pwsh
         run: choco install emacs -y --no-progress
 
-      - name: Verify module loads (Unix)
-        if: runner.os != 'Windows'
+      - name: Verify module loads (macOS)
+        if: runner.os == 'macOS'
         shell: bash
         run: |
           set -euo pipefail
@@ -185,17 +190,8 @@ jobs:
       - name: Stage module
         shell: bash
         run: |
-          set -euo pipefail
-          asset="nucleo-completion-module-${{ matrix.target }}.${{ matrix.extension }}"
-          mkdir -p dist
-          cp target/${{ matrix.target }}/release/${{ matrix.library }} \
-            "dist/${asset}"
-          cat THIRD-PARTY-NOTICES LICENSE LICENSES/* > "dist/${asset}.licenses.txt"
-          if command -v sha256sum >/dev/null 2>&1; then
-            sha256sum "dist/${asset}" > "dist/${asset}.sha256"
-          else
-            shasum -a 256 "dist/${asset}" > "dist/${asset}.sha256"
-          fi
+          bash .github/scripts/stage-module.sh "${{ matrix.target }}" \
+            "target/${{ matrix.target }}/release/${{ matrix.library }}"
 
       - name: Upload artifact
         uses: actions/upload-artifact@v4
