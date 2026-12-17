@@ -7,8 +7,15 @@ Original notices and license texts are preserved under LICENSES/.
 Native matcher:
   nucleo-matcher 0.3.1 by Pascal Kuthe
   https://github.com/helix-editor/nucleo
-  Vendored with two range fixes. See vendor/nucleo-matcher/README.nucleo.
+  Vendored with range, Unicode normalization and compiler warning fixes.
+  See vendor/nucleo-matcher/README.nucleo.
   MPL-2.0: LICENSES/nucleo-matcher-MPL-2.0
+
+Normalization data:
+  Unicode Character Database 16.0.0 (selected character properties)
+  https://www.unicode.org/versions/Unicode16.0.0/
+  Copyright © 1991-2024 Unicode, Inc.
+  Unicode-3.0: LICENSES/Unicode-3.0
 
 Japanese expansion engine:
   rustmigemo 0.1.7-dev.0

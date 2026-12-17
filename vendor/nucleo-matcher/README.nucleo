@@ -5,10 +5,46 @@ Crate SHA256 bf33f538733d1a5a3494b836ba913207f14d9d4a1d3cd67030c5061bdd2cac85
 The published Cargo.toml, README.md and src/ are included. The MPL-2.0
 license is in LICENSES/nucleo-matcher-MPL-2.0 at the repository root.
 
-Two lines differ from upstream. In src/exact.rs the Unicode substring
-search includes the last possible start position so that a terminal
-match also triggers exclusion. In src/lib.rs the case-sensitive ASCII
-comparison uses the requested range so a prefix or suffix can match
-a longer candidate.
+Local changes from upstream:
 
-Run the regression tests with `cargo test --lib` at the repository root.
+- In src/exact.rs the Unicode substring search includes the last possible
+  start position so that a terminal match also triggers exclusion.
+- In src/lib.rs the case-sensitive ASCII comparison uses the requested
+  range so a prefix or suffix can match a longer candidate.
+- src/chars/normalize.rs includes the generated src/chars/normalize_data.rs.
+  Each lookup table uses its own mappings. At compile time Rust checks
+  that it consumed all mappings and validates the Unicode scalar values.
+- In src/utf32_str.rs the return types of Utf32String::slice and
+  Utf32String::slice_u32 use the explicit lifetime placeholder '_.
+
+Maintaining normalization data
+------------------------------
+
+Run these commands from the repository root:
+
+    python3 data/generate-normalization.py
+    python3 data/generate-normalization.py --check
+    cargo test --lib
+
+Generation and --check verify the SHA-256 digest of the checked-in
+data/normalization-16.0.0.txt. It contains Unicode 16.0.0 names, categories
+and decompositions for the lookup regions. Both commands work offline
+regardless of Python's Unicode version. Rust builds use the checked-in
+Rust tables and require no Python.
+
+To update Unicode or extend REGIONS, set UNICODE_VERSION and REGIONS in
+the generator, then run the following with a Python whose unicodedata
+version matches UNICODE_VERSION (Python 3.14 for Unicode 16.0.0).
+
+    python3 data/generate-normalization.py --export-ucd
+
+Review the snapshot changes and set SNAPSHOT_SHA256 to the printed digest.
+Regenerate and check the Rust tables as above. Review the mapping changes,
+update the notices and replace the old snapshot in the same commit.
+
+The matcher maps one character to one ASCII letter. The generator uses
+canonical decomposition for Latin letters, compatibility decomposition for
+selected super/subscripts, and Unicode names for letters such as Ł.
+VARIANTS records additional search conventions such as ß matching s.
+Keep digraphs and nonletter symbols distinct. When extending coverage,
+add examples to src/matcher.rs in the repository root.

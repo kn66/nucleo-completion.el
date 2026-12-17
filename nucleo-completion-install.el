@@ -9,20 +9,7 @@
 
 ;;; Code:
 
-(defvar nucleo-completion-module-release-repository)
-
-(declare-function nucleo-completion--configured-module-release-tag "nucleo-completion")
-(declare-function nucleo-completion--current-installed-module-file "nucleo-completion")
-(declare-function nucleo-completion--dynamic-modules-supported-p "nucleo-completion")
-(declare-function nucleo-completion--load-module "nucleo-completion")
-(declare-function nucleo-completion--loaded-installed-module-stale-p "nucleo-completion")
-(declare-function nucleo-completion--module-file-for-digest "nucleo-completion")
-(declare-function nucleo-completion--module-file-in-directory "nucleo-completion")
-(declare-function nucleo-completion--module-install-directory "nucleo-completion")
-(declare-function nucleo-completion--module-install-triple "nucleo-completion")
-(declare-function nucleo-completion--module-latest-release-p "nucleo-completion")
-(declare-function nucleo-completion--module-ready-p "nucleo-completion")
-(declare-function nucleo-completion--rust-library-name "nucleo-completion")
+(require 'nucleo-completion-loader)
 
 (declare-function mm-destroy-parts "mm-decode")
 (declare-function mm-dissect-buffer "mm-decode")

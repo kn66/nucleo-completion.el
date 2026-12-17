@@ -1,4 +1,4 @@
-//! Native candidate matching for regexp and language alternatives.
+//! Native candidate matching for regexp, language and Nucleo alternatives.
 //!
 //! Emacs and Rust regexp syntax differ.  Anything outside this small shared
 //! subset must use Emacs instead; in particular this does not implement Emacs
@@ -6,6 +6,10 @@
 //! folding.  Built-in fuzzy alternatives can carry their Emacs case
 //! equivalence classes explicitly.
 use emacs::{Result, Value};
+use nucleo_matcher::{
+    pattern::{Normalization, Pattern},
+    Matcher, Utf32Str,
+};
 use regex::{Regex, RegexBuilder};
 
 use crate::languages::LanguageMatcher;
@@ -18,6 +22,7 @@ const MAX_COMPILED_BYTES: usize = 2_000_000;
 
 enum CandidateMatcher<'e> {
     Regexp(Regex),
+    Pattern(Pattern),
     Language(&'e LanguageMatcher),
     FoldedFuzzy(Vec<Vec<char>>),
     #[cfg(test)]
@@ -25,8 +30,24 @@ enum CandidateMatcher<'e> {
 }
 
 impl CandidateMatcher<'_> {
-    fn match_quality(&self, text: &str, ignore_case: bool) -> Option<u8> {
+    fn pattern(source: &str, ignore_case: bool) -> Self {
+        Self::Pattern(Pattern::parse(
+            source,
+            crate::matcher::case_matching(ignore_case),
+            Normalization::Smart,
+        ))
+    }
+
+    fn match_quality(
+        &self,
+        text: &str,
+        utf32: Utf32Str<'_>,
+        matcher: &mut Matcher,
+        ignore_case: bool,
+    ) -> Option<u8> {
         match self {
+            // Only the complete query contributes a Nucleo score.
+            Self::Pattern(pattern) => pattern.score(utf32, matcher).map(|_| 0),
             Self::Regexp(regexp) => regexp.is_match(text).then_some(0),
             Self::Language(matcher) => matcher.match_quality(text, ignore_case),
             Self::FoldedFuzzy(classes) => {
@@ -83,6 +104,7 @@ impl<'e> RegexpGroups<'e> {
         let mut bytes = 0;
         let user_ptr = groups.env.intern("user-ptr")?;
         let cons = groups.env.intern("cons")?;
+        let pattern = groups.env.intern("nucleo-completion--pattern")?;
         let folded_fuzzy = groups.env.intern("nucleo-completion--folded-fuzzy")?;
         while list.is_not_nil() {
             let mut alternatives: Value = list.car()?;
@@ -101,6 +123,13 @@ impl<'e> RegexpGroups<'e> {
                 let value_type = value.env.type_of(value)?;
                 let matcher = if value_type == user_ptr {
                     CandidateMatcher::Language(value.into_rust()?)
+                } else if value_type == cons && value.car::<Value>()? == pattern {
+                    let source: String = value.cdr()?;
+                    bytes += source.len();
+                    if bytes > MAX_TOTAL_BYTES {
+                        return Ok(None);
+                    }
+                    CandidateMatcher::pattern(&source, ignore_case)
                 } else if ignore_case {
                     if value_type != cons || value.car::<Value>()? != folded_fuzzy {
                         return Ok(None);
@@ -160,29 +189,32 @@ impl<'e> RegexpGroups<'e> {
         }
     }
 
-    fn evaluate(&self, index: usize, text: &str, scratch: &mut RegexpScratch) -> Option<u8> {
-        if self.memoize {
-            *scratch.results[index]
-                .get_or_insert_with(|| self.matchers[index].match_quality(text, self.ignore_case))
-        } else {
-            self.matchers[index].match_quality(text, self.ignore_case)
-        }
-    }
-
     /// Match an AND of OR groups, returning the best language match priority.
-    pub fn match_quality(&self, text: &str, scratch: &mut RegexpScratch) -> Option<u8> {
+    pub fn match_quality(
+        &self,
+        text: &str,
+        utf32: Utf32Str<'_>,
+        matcher: &mut Matcher,
+        scratch: &mut RegexpScratch,
+    ) -> Option<u8> {
         scratch.results.fill(None);
+        let mut evaluate = |index: usize| {
+            let mut check =
+                || self.matchers[index].match_quality(text, utf32, matcher, self.ignore_case);
+            if self.memoize {
+                *scratch.results[index].get_or_insert_with(check)
+            } else {
+                check()
+            }
+        };
         for group in &self.groups {
-            if !group
-                .iter()
-                .any(|&index| self.evaluate(index, text, scratch).is_some())
-            {
+            if !group.iter().any(|&index| evaluate(index).is_some()) {
                 return None;
             }
         }
         let mut quality = 0;
         for &index in &self.rankable {
-            if let Some(priority) = self.evaluate(index, text, scratch) {
+            if let Some(priority) = evaluate(index) {
                 quality = quality.max(priority);
             }
         }
@@ -191,7 +223,14 @@ impl<'e> RegexpGroups<'e> {
 
     #[cfg(test)]
     fn is_match(&self, text: &str) -> bool {
-        self.match_quality(text, &mut self.scratch()).is_some()
+        self.test_quality(text, &mut self.scratch()).is_some()
+    }
+
+    #[cfg(test)]
+    fn test_quality(&self, text: &str, scratch: &mut RegexpScratch) -> Option<u8> {
+        crate::matcher::with_matcher(|matcher| {
+            self.match_quality(text, Utf32Str::new(text, &mut Vec::new()), matcher, scratch)
+        })
     }
 }
 
@@ -334,6 +373,28 @@ mod tests {
     }
 
     #[test]
+    fn pattern_alternatives_preserve_syntax_case_and_normalization() {
+        for ignore_case in [false, true] {
+            let groups = RegexpGroups {
+                matchers: vec![
+                    CandidateMatcher::pattern("^cafe", ignore_case),
+                    CandidateMatcher::pattern("!tmp", ignore_case),
+                    CandidateMatcher::Regexp(compile("日本").unwrap()),
+                ],
+                groups: vec![vec![0, 2], vec![1]],
+                rankable: vec![],
+                memoize: false,
+                ignore_case,
+            };
+            assert_eq!(groups.test_quality("café", &mut groups.scratch()), Some(0));
+            assert_eq!(groups.is_match("Café"), ignore_case);
+            assert!(!groups.is_match("x-café"));
+            assert!(groups.is_match("日本"));
+            assert!(!groups.is_match("日本.tmp"));
+        }
+    }
+
+    #[test]
     fn shared_alternatives_are_evaluated_once_per_candidate() {
         use std::cell::Cell;
         let count = Cell::new(0);
@@ -351,15 +412,15 @@ mod tests {
             ignore_case: false,
         };
         let mut scratch = groups.scratch();
-        assert_eq!(groups.match_quality("hit", &mut scratch), Some(0));
+        assert_eq!(groups.test_quality("hit", &mut scratch), Some(0));
         assert_eq!(count.get(), 1);
         assert_eq!(missing.get(), 1);
         assert_eq!(unused.get(), 0);
-        assert_eq!(groups.match_quality("miss", &mut scratch), None);
+        assert_eq!(groups.test_quality("miss", &mut scratch), None);
         assert_eq!(count.get(), 2);
         assert_eq!(missing.get(), 2);
         assert_eq!(unused.get(), 1);
-        assert_eq!(groups.match_quality("hit", &mut scratch), Some(0));
+        assert_eq!(groups.test_quality("hit", &mut scratch), Some(0));
         assert_eq!(count.get(), 3);
         assert_eq!(missing.get(), 3);
     }
@@ -380,9 +441,9 @@ mod tests {
             ignore_case: false,
         };
         let mut scratch = groups.scratch();
-        assert_eq!(groups.match_quality("hit", &mut scratch), Some(2));
+        assert_eq!(groups.test_quality("hit", &mut scratch), Some(2));
         assert_eq!((normal.get(), priority.get()), (1, 1));
-        assert_eq!(groups.match_quality("miss", &mut scratch), None);
+        assert_eq!(groups.test_quality("miss", &mut scratch), None);
         assert_eq!((normal.get(), priority.get()), (2, 2));
     }
 

@@ -12,11 +12,8 @@
 (require 'isearch)
 (require 'subr-x)
 
-(defvar nucleo-completion-languages)
-
-(declare-function nucleo-completion--module-ready-p "nucleo-completion")
-(declare-function nucleo-completion--regexp-minimum-term-length "nucleo-completion")
-(declare-function nucleo-completion--valid-regexp-p "nucleo-completion")
+(require 'nucleo-completion-loader)
+(require 'nucleo-completion-language)
 
 (declare-function nucleo-completion-isearch-regexp
                   "ext:nucleo-completion-module" (language term))

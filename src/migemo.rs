@@ -429,6 +429,7 @@ fn migemo_regexp_impl(term: &str, include_compounds: bool) -> Option<String> {
 
 pub struct MigemoMatcher {
     literal: String,
+    ascii_initials: [bool; 128],
     extension: String,
     allow_extension_gap: bool,
     words: HashMap<char, Vec<(String, bool)>>,
@@ -485,8 +486,19 @@ impl MigemoMatcher {
                 }
             }
         }
+        // Compounds have their own leading text and segment dictionaries, so
+        // only reject initials when the literal and word index cover all starts.
+        let mut ascii_initials = [!compounds.is_empty(); 128];
+        let literal_initial = literal.as_bytes()[0] as char;
+        for initial in by_initial.keys().copied().chain([literal_initial]) {
+            if initial.is_ascii() {
+                ascii_initials[initial.to_ascii_lowercase() as usize] = true;
+                ascii_initials[initial.to_ascii_uppercase() as usize] = true;
+            }
+        }
         Some(Self {
             literal: literal.to_owned(),
+            ascii_initials,
             extension: extension.to_owned(),
             allow_extension_gap: parsed
                 .as_ref()
@@ -558,6 +570,9 @@ impl MigemoMatcher {
     pub fn find(&self, text: &str, start: usize, ignore_case: bool) -> Option<(usize, usize)> {
         let literal_initial = self.literal.as_bytes()[0].to_ascii_lowercase() as char;
         for (begin, (offset, first)) in text.char_indices().enumerate().skip(start) {
+            if first.is_ascii() && !self.ascii_initials[first as usize] {
+                continue;
+            }
             let suffix = &text[offset..];
             let initial = filename::fold_width(first).to_lowercase().next().unwrap();
             if initial == literal_initial {
@@ -942,6 +957,20 @@ mod tests {
         );
         let regexp = migemo_regexp("pa-to.txt").unwrap();
         assert!(regexp.contains("[^/\\\\\n\r]*?[.．][tｔ][xｘ][tｔ]"));
+    }
+
+    #[test]
+    fn ascii_starts_include_width_folded_dictionary_words() {
+        let bytes = compact_dictionary_builder::build(HashMap::from([(
+            "けんさく".to_owned(),
+            vec!["Ｚ検索".to_owned()],
+        )]));
+        let local = MigemoDictionary(CompactDictionary::new(&bytes));
+        let matcher = MigemoMatcher::new("kensaku", &[&local]).unwrap();
+        assert_eq!(matcher.find("😀abcZ検索", 1, false), Some((4, 7)));
+        assert_eq!(matcher.find("😀abcz検索", 1, true), Some((4, 7)));
+        // Case-sensitive matching skips the lowercase z but still finds 検索.
+        assert_eq!(matcher.find("😀abcz検索", 1, false), Some((5, 7)));
     }
 
     #[test]

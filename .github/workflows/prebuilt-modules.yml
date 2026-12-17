@@ -22,6 +22,11 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - name: Check generated normalization tables
+        run: |
+          python3 data/generate-normalization.py --check
+          python3 -m unittest discover -s test -p 'normalization_tests.py'
+
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy
@@ -48,7 +53,7 @@ jobs:
           fi
           grep -F ";; Version: ${version}" nucleo-completion.el >/dev/null
           grep -F "(defconst nucleo-completion-required-module-version \"${version}\"" \
-            nucleo-completion.el >/dev/null
+            nucleo-completion-loader.el >/dev/null
 
       - name: Test release publication
         run: python3 -m unittest discover -s test -p 'publish_modules_tests.py'

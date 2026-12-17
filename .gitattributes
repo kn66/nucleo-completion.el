@@ -1,0 +1,2 @@
+data/normalization-*.txt text eol=lf
+vendor/nucleo-matcher/src/chars/normalize_data.rs text eol=lf

@@ -65,11 +65,25 @@ The package works without a Rust dynamic module by using a simple Emacs Lisp
 fallback matcher.  The fallback filters candidates and applies configured tie
 sorting across all fallback matches, but it does not apply Rust-backed scoring.
 
-For a manual installation, keep ~nucleo-completion.el~,
-~nucleo-completion-install.el~, and ~nucleo-completion-isearch.el~ together.
-Emacs loads the installer and Isearch support on demand.  If you use a local
-checkout without generated autoloads, load the package explicitly to register
-the style.
+For a manual installation, keep the package's Lisp files in the same directory.
+Load ~nucleo-completion.el~ to register the style and initialize the Rust
+module.  The package loads its dependencies automatically.
+
+| Lisp file                       | Responsibility                                      |
+|---------------------------------+-----------------------------------------------------|
+| ~nucleo-completion-loader.el~    | Locate the Rust module and check compatibility       |
+| ~nucleo-completion-core.el~      | Parse terms, cache computations and validate strings |
+| ~nucleo-completion-language.el~  | Expand terms using language and regexp matchers      |
+| ~nucleo-completion-match.el~     | Build match groups shared by the Lisp and Rust scans |
+| ~nucleo-completion-ranking.el~   | Assign scores and order candidates                   |
+| ~nucleo-completion-native.el~    | Call the Rust matcher and restore candidate strings  |
+| ~nucleo-completion-filter.el~    | Select a scan and filter candidates                  |
+| ~nucleo-completion-highlight.el~ | Highlight matching text                              |
+| ~nucleo-completion-state.el~     | Manage per-pass caches and reuse interrupted results |
+
+Emacs loads ~nucleo-completion-install.el~ and ~nucleo-completion-isearch.el~
+on demand.  If you use a local checkout without generated autoloads, load
+the package explicitly to register the style.
 
 #+begin_src emacs-lisp
   (add-to-list 'load-path "/path/to/nucleo-completion.el")
@@ -101,6 +115,12 @@ The term ~!bar~ excludes candidates containing ~bar~ anywhere, including
 at the end of ~検索bar~.  The fallback treats ~^~, ~$~ and ~!~ as ordinary
 characters.  The fallback splits terms on whitespace, including tabs.
 The Rust module treats a tab as part of the term.
+
+With the Rust module, a reading can match alongside a pattern operator
+or an accented word.  For example, ~^foo kensaku~ finds ~foo検索~ and
+~kensaku cafe~ finds both ~検索café~ and ~kensakucafé~.  Escape an ASCII
+space with a backslash to keep it in the same term.  For example,
+~kensaku foo\ bar~ matches ~検索foo bar~ and skips ~検索foo-bar~.
 
 If ~completion-flex-nospace~ is non-nil, the style rejects queries
 containing whitespace before either matcher runs.
@@ -176,7 +196,8 @@ The loaded module must report the same version as
 ~nucleo-completion-required-module-version~.  If an older or otherwise
 incompatible module is already loaded, ~nucleo-completion~ warns once and uses
 the Emacs Lisp fallback until a matching module is installed and Emacs is
-restarted.
+restarted.  Unloading and reloading the Lisp package reuses the Rust module
+already loaded in that Emacs process.  Restart Emacs to switch binaries.
 
 Check whether the Rust module loaded with:
 
@@ -224,6 +245,29 @@ to switch builds after loading a module.
 Emacs must be built with dynamic module support. You can check this with
 ~(functionp 'module-load)~.
 
+** Regenerating normalization tables
+
+Run ~python3 data/generate-normalization.py~ after changing the Unicode
+mapping rules.  The generator verifies and uses the bundled Unicode 16.0.0
+data independently of Python's Unicode version.  CI runs ~python3 data/generate-normalization.py --check~
+to verify the checked-in tables.  See
+[[file:vendor/nucleo-matcher/README.nucleo][the matcher maintenance notes]] for the Unicode version and mapping rules.
+
+** Running ERT
+
+From the repository root, run the full suite or select a single module.
+
+#+begin_src sh
+  emacs -Q --batch -l test/nucleo-completion-tests.el -f ert-run-tests-batch-and-exit
+  emacs -Q --batch -L test -l nucleo-completion-filter-tests -f ert-run-tests-batch-and-exit
+#+end_src
+
+Each module has a corresponding ~test/nucleo-completion-<module>-tests.el~
+file.  Tests for the completion style and package lifecycle live in
+~test/nucleo-completion-main-tests.el~.  Shared fixtures live in
+~test/nucleo-completion-test-helper.el~.  When adding a suite, require it
+from ~test/nucleo-completion-tests.el~ so CI runs it.
+
 CI installs the minimum supported Emacs 29.1 explicitly and also tests a newer distribution version.
 Both jobs run ERT first with the Lisp fallback and then with the Rust module.
 
@@ -249,7 +293,8 @@ Each version has a fixed tag and published assets.  Later pushes with the same
 version still produce Actions artifacts but leave an existing published release
 unchanged.  When preparing a new module release, update ~Cargo.toml~ and
 ~Cargo.lock~, the Lisp package version header, and
-~nucleo-completion-required-module-version~ together.  The workflow validates
+~nucleo-completion-required-module-version~ in ~nucleo-completion-loader.el~
+together.  The workflow validates
 their consistency before building.
 
 Publication creates a draft, uploads the complete artifact set, and publishes
@@ -272,11 +317,27 @@ distribution, consider adding a musl release asset.
 
 * Performance
 
-The Rust module scores candidates in one module call with a reused matcher, and
-keeps only matched candidates plus the sort keys required by enabled tie
-breakers.  Emacs Lisp filtering is wrapped in ~while-no-input~ so newer
-keystrokes can interrupt stale completion passes while control is in Lisp; the
-module call itself is synchronous.
+The Rust module reuses a matcher and computes sort keys only for enabled
+tie breakers.  Lisp wraps filtering in ~while-no-input~.  During synchronous
+module calls, candidate preparation and scoring poll for input every 256
+candidates so a newer keystroke can interrupt a large scan.
+
+For 4,096 to 200,000 candidates with up to 8 MiB of string data, the module
+can reuse converted candidate text across queries.  Lisp records the longest
+string in bytes while making the snapshot, so Rust can reuse one copy buffer
+without first asking Emacs for the size of each string.  On the first scan,
+Rust converts each row and scores it immediately.  Lisp installs the new
+cache only after the scan returns a complete result.  Older cache-capable
+modules prepare the table in a separate pass.  Subsequent scans compare the complete
+ordered text with an independent snapshot, rescore the current query and
+return matches from the current table, preserving their text properties.
+Changing the contents or order requires rebuilding the snapshot.  The byte
+limit excludes object overhead and native character arrays.
+
+Each minibuffer releases its snapshot on exit.  Other buffers share one
+snapshot.  Older modules without ~nucleo-completion-prepare-candidates~
+continue to convert candidates on every scan.  See ~bench/README.org~ for
+the cold and warm benchmark.
 
 The module returns scores and match indices together, so highlighted characters
 track the same match that produced the score without one module call per
@@ -295,11 +356,20 @@ the merged result in Rust, preserving the existing priority and highlighting
 rules.  Repeated alternatives are evaluated once per candidate during the
 grouped native scan.  Older modules still merge the native scan's results in Lisp.
 
+For mixed queries such as ~kensaku cafe~, modules with native pattern groups
+check each term against its Nucleo pattern and language alternatives in the
+same candidate scan.  Longer terms are checked first on fuzzy misses, while
+the original query determines scores and highlight positions.  When all
+language alternatives are already compiled, this also works below 4,096
+candidates.  Older modules and unsupported groups use the per-term filter.
+See ~bench/README.org~ for the comparison command.
+
 Case-insensitive searches use the current Emacs case-equivalence table for
-generated fuzzy terms.  Smaller lists, custom regexp functions, unsupported
-regexp syntax, and candidates that need non-Unicode scrubbing use the existing
-Emacs regexp path.  The cutoff avoids compiling native regexps for small lists
-where setup costs can exceed the savings.  Translation accepts only the shared
+generated fuzzy terms.  Small lists with string regexps, custom regexp
+functions, unsupported regexp syntax, and candidates that need non-Unicode
+scrubbing use the Emacs regexp path.  The cutoff avoids compiling native
+regexps for small lists where setup costs can exceed the savings.
+Translation accepts only the shared
 regexp subset emitted by the language backends and fuzzy fallback; unsupported
 patterns and compilation limits trigger fallback before scanning candidates.
 
@@ -573,9 +643,11 @@ For a source checkout, run
 ** Regexp Expanders
 
 ~nucleo-completion-regexp-functions~ can add language-specific matchers.
-Each function receives one whitespace-separated search term and returns a
+Each function receives one search term and returns a
 non-empty regexp string, a list of non-empty regexp strings, or nil.  Empty or
-invalid regexps are ignored.
+invalid regexps are ignored.  With the Rust module, terms containing
+operators, backslashes or tabs go directly to Nucleo.  The Lisp fallback
+splits terms on whitespace and treats operators literally.
 Regexp expander results are cached for each completion pass, so user
 configuration normally does not need its own per-term cache.  Lazy highlighting
 retains the result's expansion cache and relevant settings for its callback

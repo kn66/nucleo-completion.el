@@ -87,3 +87,135 @@ threshold; no GC occurred during timed measurements:
 History-enabled workloads improved by about 34–36% in this run.  Merging alone
 made a small difference with this candidate distribution.  These are local
 synthetic measurements, not a guarantee of GUI latency or other workloads.
+
+* Multiple terms and query order
+
+Run from the repository root.  Compile the Lisp in a temporary directory so
+the benchmark uses the working tree without replacing local bytecode.
+
+#+begin_src sh
+  cargo build --release
+  build=$(mktemp -d)
+  cp nucleo-completion*.el "$build/"
+  emacs -Q --batch -L "$build" -f batch-byte-compile "$build"/nucleo-completion*.el
+  emacs -Q --batch -L "$build" -l bench/term-order.el
+#+end_src
+
+Every file ends in ~.txt~.  Of each 20 files, two contain ~検索~, two contain
+~kensaku~, and the other 16 contain neither.  One file in each matching pair
+also contains ~report~.  Reversing the terms keeps the same set of matches
+while changing how early the matcher can discard candidates.  The script
+checks the entire set after every call, independently of ranking.
+
+The timer covers ~completion-all-completions~ with Japanese expansion,
+case-sensitive matching and eager highlighting of up to 25 candidates.
+It excludes fixture generation, explicit garbage collection, verification
+and GUI rendering.  The GC threshold is 128 MiB.  The script warms each query
+once and reverses the order of the queries on alternate rounds.  It reports
+elapsed and Emacs CPU time in milliseconds, plus collections during timing.
+On platforms without a process clock Emacs reports elapsed time for both.
+Set ~nucleo-benchmark-iterations~ or ~nucleo-benchmark-candidate-counts~
+before loading the script to override the defaults.
+
+** Local run, 2026-12-17
+
+GNU Emacs 31.1 on Linux x86_64, byte-compiled Lisp and the existing release
+module.  Seven timed calls per cell, elapsed milliseconds as median [min, max].
+All candidate checks passed and no timed call triggered GC.
+
+| Query              | 1,000 files        | 10,000 files         | 100,000 files           |
+|--------------------+--------------------+----------------------+-------------------------|
+| kensaku            | 3.04 [1.46, 3.87]  | 9.49 [7.87, 11.97]   | 102.72 [90.06, 116.38]  |
+| kensaku txt        | 3.62 [2.67, 6.25]  | 15.98 [13.74, 21.52] | 182.09 [160.60, 235.32] |
+| txt kensaku        | 4.24 [3.25, 9.65]  | 21.47 [17.99, 25.72] | 236.83 [213.37, 369.49] |
+| kensaku report txt | 5.39 [3.79, 8.77]  | 16.26 [14.12, 23.28] | 190.27 [155.01, 248.81] |
+| txt report kensaku | 7.08 [3.35, 10.34] | 22.06 [21.19, 34.53] | 311.28 [256.29, 404.01] |
+
+A separate trace counted the inputs to ~nucleo-completion--module-completion-results~.
+With 100,000 files, ~kensaku report txt~ scanned 100,000, 20,000 and 10,000
+rows before ranking the remaining 10,000.  Reversing the query scanned
+100,000, 100,000 and 10,000 rows before the same final ranking step.
+Across five warm traces the mixed-term filter accounted for a median of
+87.3% [84.9%, 88.6%] and 88.9% [88.1%, 89.6%] of total time respectively.
+The host load varied across runs.  The ranges overlap for smaller tables,
+so these data do not establish a reliable query-order benefit there.
+
+** Native mixed-term comparison, 2026-12-17
+
+After compiling as above, use the same release module for both paths.  The
+legacy path disables native pattern groups and retains the optimization for
+terms shared by every candidate.  The script alternates which path goes first
+and compares ranked strings with all text properties after each pair.
+
+#+begin_src sh
+  emacs -Q --batch -L "$build" \
+    --eval '(setq nucleo-benchmark-compare-pattern-groups t nucleo-benchmark-iterations 9)' \
+    -l bench/term-order.el
+#+end_src
+
+Emacs 31.1, Linux x86_64, Rust 1.100.1.  Elapsed milliseconds per call,
+median [min, max] over nine warm trials per path.  No timed call triggered GC.
+
+| Files  | Query              | Per-term filter          | Native groups            |
+|--------+--------------------+--------------------------+--------------------------|
+|  10000 | kensaku txt        | 25.01 [14.84, 42.71]     | 23.20 [11.10, 31.08]     |
+|  10000 | txt kensaku        | 22.03 [17.50, 32.83]     | 18.48 [12.80, 33.56]     |
+|  10000 | kensaku report txt | 20.67 [15.20, 44.15]     | 18.04 [12.00, 60.65]     |
+|  10000 | txt report kensaku | 23.82 [17.46, 48.44]     | 18.14 [13.83, 38.54]     |
+| 100000 | kensaku txt        | 209.05 [138.69, 487.13]  | 129.64 [100.39, 235.05]  |
+| 100000 | txt kensaku        | 217.82 [139.29, 387.58]  | 144.01 [127.83, 328.17]  |
+| 100000 | kensaku report txt | 244.84 [145.85, 886.62]  | 131.18 [110.44, 493.78]  |
+| 100000 | txt report kensaku | 189.52 [146.60, 511.63]  | 146.16 [131.02, 747.82]  |
+
+In a separate trace of ~txt report kensaku~ on 10,000 files, the per-term
+filter skipped the shared ~txt~ and sent 10,000, 1,000 and 1,000 rows to
+the module.  Native groups sent 10,000 rows once.  Both returned 1,000 hits.
+At the time of this run both paths used the small-list fallback at 1,000 files.
+Host load varied and the timing ranges overlap.  The lower medians
+describe this run only.
+
+** Queries without a common term
+
+Use the byte-compiled directory above.  Each call measures both orders of
+~kensaku cafe~, including listing and insertion.  Run the commands in turn
+for each version.  Compare the hashes of the ordered results before
+comparing elapsed and CPU times.
+
+#+begin_src sh
+  SIZE=1000 CAFE=control emacs -Q --batch -L "$build" -l bench/mixed-terms.el
+  SIZE=1000 CAFE=accent emacs -Q --batch -L "$build" -l bench/mixed-terms.el
+#+end_src
+
+Neither term occurs in every filename.  The control has two matches per
+20 rows, ~検索cafe~ and ~kensakucafe~.  The accent case adds ~検索café~ and
+~kensakucafé~.  Versions missing the normalized reading return only three
+of these four.  The current module can check the mixed query in one scan
+even for small tables when the language matchers are already compiled.
+
+* Candidate cache
+
+Run from the repository root.  Use a fresh Emacs process for each build
+so Lisp and the native module come from the same revision.
+
+#+begin_src sh
+  cargo build --release
+  build=$(mktemp -d)
+  cp nucleo-completion*.el "$build/"
+  emacs -Q --batch -L "$build" -f batch-byte-compile "$build"/nucleo-completion*.el
+  emacs -Q --batch -L "$build" \
+    --eval '(setq nucleo-completion-module-file
+                  (expand-file-name "target/release/libnucleo_completion_module.so"))' \
+    -l bench/candidate-cache.el
+#+end_src
+
+The Linux command prints CSV for ~completion-all-completions~ on the same
+mixed file names as ~language-search.el~.  Set ~nucleo-benchmark-rounds~
+or ~nucleo-benchmark-candidate-counts~ before loading the script to change
+the defaults.  Each round starts with an empty candidate cache (~cold~),
+then repeats ~kensaku~ four times (~warm~) and changes the query through
+~k~, ~ken~, ~kens~, ~kensaku~ (~typing~) on the same table.  Dictionary
+warmup, explicit garbage collection before each pass and checksums are
+outside the timer.  The ~ms~ column reports elapsed time.  The ~cpu_ms~
+column uses ~get-internal-run-time~ to distinguish Emacs CPU time from
+scheduling delays on systems that support it.  Compare hit counts and ordered text digests across
+builds before comparing medians.  The typing times exclude cache setup.

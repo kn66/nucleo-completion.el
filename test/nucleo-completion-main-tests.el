@@ -1,0 +1,658 @@
+;;; nucleo-completion-main-tests.el --- Completion style and lifecycle tests  -*- lexical-binding: t -*-
+
+(require 'nucleo-completion-test-helper)
+
+(ert-deftest nucleo-completion-native-reload-test ()
+  "Reload the Lisp package without initializing the native module again."
+  (skip-unless (and nucleo-completion--loaded-module-file
+                    (nucleo-completion--module-ready-p)))
+  (with-temp-buffer
+    (let ((status
+           (call-process
+            (expand-file-name invocation-name invocation-directory)
+            nil t nil "-Q" "--batch" "-L" nucleo-completion--directory
+            "-l" "ert" "--eval"
+            (prin1-to-string
+             `(progn
+                (setq load-prefer-newer t
+                      nucleo-completion-module-file ,nucleo-completion--loaded-module-file)
+                (require 'nucleo-completion)
+                (should (nucleo-completion--module-ready-p))
+                (let ((file nucleo-completion--loaded-module-file)
+                      (groups nucleo-completion--native-pattern-groups)
+                      (cache-scan nucleo-completion--native-cache-scan)
+                      (matcher (symbol-function 'nucleo-completion-candidates)))
+                  (dotimes (_ 2)
+                    (unload-feature 'nucleo-completion)
+                    (setq nucleo-completion-module-file file)
+                    (require 'nucleo-completion)
+                    (should-not nucleo-completion-module-load-errors)
+                    (should (featurep 'nucleo-completion-module))
+                    (should (eq matcher (symbol-function 'nucleo-completion-candidates)))
+                    (should (equal file nucleo-completion--loaded-module-file))
+                    (should (eq groups nucleo-completion--native-pattern-groups))
+                    (should (eq cache-scan nucleo-completion--native-cache-scan))
+                    (let ((nucleo-completion-languages '(japanese chinese korean)))
+                      (dolist (pair '(("kensaku" "検索") ("zhongguo" "中国") ("ㄱㅅ" "감사")))
+                        (should (equal (nucleo-completion-all-completions
+                                        (car pair) (list "other" (cadr pair)))
+                                       (cdr pair)))))
+                    (should (nucleo-completion--module-ready-p))
+                    (should (equal (nucleo-completion-all-completions
+                                    "^foo" '("foo" "xfoo"))
+                                   '("foo"))))))))))
+      (unless (equal status 0)
+        (ert-fail (buffer-string))))))
+
+(ert-deftest nucleo-completion-unload-test ()
+  ;; Unloading here would remove definitions used by the remaining tests.
+  (with-temp-buffer
+    (let ((status
+           (call-process
+            (expand-file-name invocation-name invocation-directory)
+            nil t nil "-Q" "--batch" "-L" nucleo-completion--directory
+            "--eval" "(setq load-prefer-newer t)"
+            "-l" "nucleo-completion" "-l" "ert" "--eval"
+            (prin1-to-string
+             '(progn
+                (should-not (featurep 'nucleo-completion-install))
+                (should-not (featurep 'nucleo-completion-isearch))
+                (nucleo-completion-isearch-mode 1)
+                (should (featurep 'nucleo-completion-isearch))
+                (should-not (featurep 'nucleo-completion-install))
+                (cl-letf (((symbol-function 'nucleo-completion--dynamic-modules-supported-p)
+                           (lambda () nil)))
+                  (should-error (nucleo-completion-install-module) :type 'user-error))
+                (should (featurep 'nucleo-completion-install))
+                (setq completion-lazy-hilit t)
+                (with-temp-buffer
+                  (nucleo-completion-all-completions "fo" '("foo")))
+                (should (functionp completion-lazy-hilit-fn))
+                ;; A preview can restore an older callback before unloading.
+                (let ((saved completion-lazy-hilit-fn))
+                  (nucleo-completion-all-completions "ba" '("bar"))
+                  (should-not (eq saved completion-lazy-hilit-fn))
+                  (setq completion-lazy-hilit-fn saved))
+                (let ((search-ring nil)
+                      (isearch-regexp nil)
+                      (isearch-forward t)
+                      (isearch-regexp-function #'word-search-regexp))
+                  (isearch-update-ring "bar")
+                  (setq isearch-regexp-function #'nucleo-completion--isearch-regexp)
+                  (isearch-update-ring "foo")
+                  (unload-feature 'nucleo-completion)
+                  (should-not isearch-regexp-function)
+                  (isearch-update-from-string-properties (cadr search-ring))
+                  (should (eq isearch-regexp-function #'word-search-regexp))
+                  ;; A stale function makes Isearch fall back to word search.
+                  (isearch-update-from-string-properties (car search-ring))
+                  (with-temp-buffer
+                    (insert "foobar foo")
+                    (goto-char (point-min))
+                    (should (= (funcall (isearch-search-fun-default)
+                                        "foo" (point-max) t)
+                               4))))
+                (should-not (get 'nucleo-completion--isearch-regexp
+                                 'isearch-message-prefix))
+                (should (bound-and-true-p completion-lazy-hilit))
+                (should-not completion-lazy-hilit-fn)
+                (when (fboundp 'completion-lazy-hilit)
+                  (should (equal (completion-lazy-hilit "foo") "foo")))
+                (should-not (featurep 'nucleo-completion))
+                (should-not (featurep 'nucleo-completion-filter))
+                (should-not (featurep 'nucleo-completion-native))
+                (should-not (fboundp 'nucleo-completion--filter-completions))
+                (should-not (fboundp 'nucleo-completion--call-module))
+                (should-not (featurep 'nucleo-completion-state))
+                (should-not (fboundp 'nucleo-completion--record-current-result))
+                (should-not (featurep 'nucleo-completion-highlight))
+                (should-not (featurep 'nucleo-completion-ranking))
+                (should-not (featurep 'nucleo-completion-match))
+                (should-not (featurep 'nucleo-completion-core))
+                (should-not (fboundp 'nucleo-completion--candidate-score))
+                (should-not (featurep 'nucleo-completion-language))
+                (should-not (fboundp 'nucleo-completion--regexp-expanders))
+                (should-not (featurep 'nucleo-completion-loader))
+                (should-not (fboundp 'nucleo-completion--module-ready-p))
+                (should-not (fboundp 'nucleo-completion-highlight))
+                (should-not (featurep 'nucleo-completion-install))
+                (should-not (featurep 'nucleo-completion-isearch))
+                (should-not (advice-member-p 'nucleo-completion--isearch-retry
+                                             'isearch-search-and-update))
+                (should-not (advice-member-p
+                             'nucleo-completion--isearch-restore-properties
+                             'isearch-update-from-string-properties))
+                (should-not (memq 'nucleo-completion--isearch-enable-expansion
+                                  isearch-mode-hook))
+                (should-not (assq 'nucleo completion-styles-alist))
+                (should-not (get 'nucleo 'completion--adjust-metadata))
+                ;; A later registration under the same name belongs to its owner.
+                (require 'nucleo-completion)
+                (should (featurep 'nucleo-completion-loader))
+                (should (featurep 'nucleo-completion-language))
+                (let ((nucleo-completion-languages nil)
+                      (nucleo-completion-regexp-functions
+                       (list (lambda (term) (when (equal term "kensaku") "検索")))))
+                  (should (equal (nucleo-completion-all-completions
+                                  "foo kensaku" '("foo検索" "foo" "検索"))
+                                 '("foo検索"))))
+                ;; The child Emacs runs without Corfu's special variables.
+                (defvar corfu-history-mode)
+                (defvar corfu-history)
+                (let ((nucleo-completion-sort-ties-by-history t)
+                      (nucleo-completion-sort-ties-alphabetically t)
+                      (corfu-history-mode t)
+                      (corfu-history '("foz")))
+                  (should (equal (nucleo-completion-all-completions
+                                  "fo" '("fob" "foz" "foa"))
+                                 '("foz" "foa" "fob"))))
+                (should (fboundp 'nucleo-completion--module-ready-p))
+                (should (equal-including-properties
+                         (nucleo-completion-highlight "fb" (copy-sequence "foo-bar"))
+                         #("foo-bar" 0 1 (face completions-common-part)
+                           4 5 (face completions-common-part))))
+                (let ((replacement '(nucleo ignore ignore "Replacement")))
+                  (push replacement completion-styles-alist)
+                  (put 'nucleo 'completion--adjust-metadata #'identity)
+                  (nucleo-completion-all-completions "fo" '("foo"))
+                  (setq completion-lazy-hilit-fn #'identity)
+                  (unload-feature 'nucleo-completion)
+                  (should (bound-and-true-p completion-lazy-hilit))
+                  (should (eq completion-lazy-hilit-fn #'identity))
+                  (should (eq (assq 'nucleo completion-styles-alist) replacement))
+                  (should (eq (get 'nucleo 'completion--adjust-metadata)
+                              #'identity))))))))
+      (unless (equal status 0)
+        (ert-fail (buffer-string))))))
+
+(ert-deftest nucleo-completion-maybe-prompt-module-install-test ()
+  (let ((nucleo-completion-module-install-policy 'prompt)
+        (nucleo-completion--module-install-prompted nil)
+        called)
+    (cl-letf (((symbol-function 'nucleo-completion--module-ready-p)
+               (lambda () nil))
+              ((symbol-function 'nucleo-completion--module-install-triple)
+               (lambda () "x86_64-unknown-linux-gnu"))
+              ((symbol-function 'nucleo-completion-install-module)
+               (lambda (&rest _args)
+                 (setq called t))))
+      (let ((noninteractive nil))
+        (nucleo-completion--maybe-prompt-module-install))
+      (should called)
+      (should nucleo-completion--module-install-prompted))))
+
+(ert-deftest nucleo-completion-maybe-prompt-skips-explicit-install-command-test ()
+  (let ((nucleo-completion-module-install-policy 'prompt)
+        (nucleo-completion--module-install-prompted nil)
+        called)
+    (cl-letf (((symbol-function 'nucleo-completion--module-ready-p)
+               (lambda () nil))
+              ((symbol-function 'nucleo-completion--module-install-triple)
+               (lambda () "x86_64-unknown-linux-gnu"))
+              ((symbol-function 'nucleo-completion-install-module)
+               (lambda (&rest _args)
+                 (setq called t))))
+      (let ((noninteractive nil))
+        (dolist (command '(nucleo-completion-install-module
+                           nucleo-completion-ensure-module))
+          (let ((this-command command))
+            (nucleo-completion--maybe-prompt-module-install))))
+      (should-not called)
+      (should-not nucleo-completion--module-install-prompted))))
+
+(ert-deftest nucleo-completion-custom-group-test ()
+  (let ((members (get 'nucleo-completion 'custom-group)))
+    (dolist (symbol '(nucleo-completion-max-highlighted-completions
+                      nucleo-completion-regexp-functions
+                      nucleo-completion-report-regexp-function-errors
+                      nucleo-completion-regexp-minimum-term-length
+                      nucleo-completion-regexp-only-match-priority
+                      nucleo-completion-scrub-non-unicode-candidates
+                      nucleo-completion-sort-ties-by-history
+                      nucleo-completion-sort-ties-by-length
+                      nucleo-completion-sort-ties-alphabetically
+                      nucleo-completion-highlight-score-bands
+                      nucleo-completion-high-score-ratio
+                      nucleo-completion-high-score-emphasis
+                      nucleo-completion-report-module-load-errors
+                      nucleo-completion-module-directory
+                      nucleo-completion-module-release-repository
+                      nucleo-completion-module-release-tag
+                      nucleo-completion-module-install-policy))
+      (should (member (list symbol 'custom-variable) members)))))
+
+(ert-deftest nucleo-completion-removed-optimization-options-test ()
+  (dolist (symbol '(nucleo-completion-persistent-regexp-cache-size
+                    nucleo-completion-long-candidate-threshold
+                    nucleo-completion-long-candidate-regexp-threshold
+                    nucleo-completion-long-candidate-highlight-threshold))
+    (should-not (custom-variable-p symbol))))
+
+(ert-deftest nucleo-completion-table-inherits-regexp-list-test ()
+  (let ((completion-regexp-list '("keep"))
+        (candidates '("foo-keep" "foo-drop" "bar-keep")))
+    (cl-labels ((table (string pred action)
+                  (complete-with-action action candidates string pred)))
+      (should (equal (nucleo-completion-all-completions "" #'table)
+                     '("foo-keep" "bar-keep")))
+      (should (equal (nucleo-completion-all-completions "fo" #'table)
+                     '("foo-keep")))
+      (should (equal (nucleo-completion-try-completion "fo" #'table nil 2)
+                     '("foo-keep" . 8))))))
+
+(ert-deftest nucleo-completion-initial-data-plain-prefix-test ()
+  "Check unquoted text after a plain prefix and respect default properties."
+  (let* ((decorated (propertize "abc" 'face 'bold))
+         (quoted (propertize "caf%C3%A9" 'completion--unquoted "café"))
+         (table (list "" "plain" decorated quoted)))
+    (should (equal (nucleo-completion--initial-completion-data "" table nil)
+                   '(("" "plain" "abc" "café"))))
+    (let ((default-text-properties '(completion--unquoted "default")))
+      (should (equal (nucleo-completion--initial-completion-data
+                      "" '("plain") nil)
+                     '(("default")))))))
+
+(ert-deftest nucleo-completion-initial-data-quoted-mixed-table-test ()
+  "An unquoted string can precede entries that still require Emacs filtering."
+  (let* ((quoted (propertize "caf%C3%A9" 'completion--unquoted "café"))
+         (plain (list "one" "two"))
+         (mixed (list quoted 'other '("entry" . 1))))
+    (should (eq (car (nucleo-completion--initial-completion-data "" plain nil))
+                plain))
+    (should (equal (nucleo-completion--initial-completion-data "" mixed nil)
+                   '(("café" "other" "entry"))))
+    (should (eq (car mixed) quoted))
+    (should (equal (car mixed) "caf%C3%A9"))))
+
+(ert-deftest nucleo-completion-mixed-table-test ()
+  (let ((completion-styles '(nucleo))
+        (table '("alpha" ("alpha2" . 2) alpha3 "beta")))
+    (should (equal (sort (completion-all-completions "al" table nil 2)
+                         #'string<)
+                   '("alpha" "alpha2" "alpha3")))))
+
+(ert-deftest nucleo-completion-try-native-normalization-test ()
+  "TAB must account for matches added by Nucleo's Unicode normalization."
+  (skip-unless (nucleo-completion--module-ready-p))
+  (let ((completion-styles '(nucleo))
+        (table '("étoile" "earth")))
+    (should (equal (sort (completion-all-completions "e" table nil 1) #'string<)
+                   '("earth" "étoile")))
+    (should (equal (completion-try-completion "e" table nil 1) '("e" . 1)))
+    (should (equal (completion-try-completion "eto" table nil 3)
+                   '("étoile" . 6)))))
+
+(ert-deftest nucleo-completion-try-normalized-common-prefix-test ()
+  (skip-unless (nucleo-completion--module-ready-p))
+  (let ((completion-styles '(nucleo))
+        (table '("café-one" "café-two")))
+    (should (equal (completion-try-completion "cafe" table nil 4)
+                   '("café-" . 5)))
+    ;; Both match, but the final o is outside their common prefix.
+    (should (equal (completion-try-completion
+                    "cafeo" '("café-xxx-one" "café-xxx-two") nil 5)
+                   '("cafeo" . 5)))))
+
+(ert-deftest nucleo-completion-try-native-operators-test ()
+  (skip-unless (nucleo-completion--module-ready-p))
+  ;; Each table includes a literal flex match that Nucleo excludes.
+  (dolist (example '(("!bar" "!barx") ("^foo" "^foox")
+                     ("foo$" "foo$x") ("'foo" "'f-o-o")))
+    (pcase-let* ((`(,pattern ,literal) example)
+                 (table (list "foo" literal)))
+      (should (equal (nucleo-completion-tests--plain
+                      (nucleo-completion-all-completions pattern table))
+                     '("foo")))
+      (should (equal (nucleo-completion-try-completion
+                      pattern table nil (length pattern))
+                     '("foo" . 3))))))
+
+(ert-deftest nucleo-completion-empty-input-test ()
+  (let* ((completion-styles '(nucleo))
+         (table '("b" "a" "c"))
+         (md `(metadata (display-sort-function . ,(lambda (xs)
+                                                    (sort xs #'string<)))))
+         (all (completion-all-completions "" table nil 0 md))
+         (sort-fn (completion-metadata-get md 'display-sort-function)))
+    (should (equal (funcall sort-fn all) '("a" "b" "c")))))
+
+(ert-deftest nucleo-completion-quoted-table-test ()
+  "Return the representation requested by the quoting table."
+  (let* ((completion-styles '(nucleo))
+         (table (completion-table-with-quoting
+                 '("café") #'identity
+                 (lambda (pos _input)
+                   (cons pos (lambda (text) (string-replace "é" "%C3%A9" text))))))
+         (quoted (car (completion-all-completions "ca" table nil 2))))
+    (should (equal quoted "caf%C3%A9"))
+    (when (>= emacs-major-version 31)
+      (should (equal (get-text-property 0 'completion--unquoted quoted) "café")))))
+
+(ert-deftest nucleo-completion-unquoted-refinement-test ()
+  "Progressive refinement should use the text before quoting, like flex."
+  ;; Emacs 29's completion-table-with-quoting does not set this property.
+  (let* ((completion-styles '(nucleo))
+         (quoted (propertize "caf%C3%A9" 'completion--unquoted "café"))
+         (candidates (list "other" quoted)))
+    (should (equal (completion-try-completion "fé" candidates nil 2) '("café" . 4)))
+    (let ((matches (completion-all-completions "fé" candidates nil 2)))
+      (should (equal matches '("café")))
+      (should (get-text-property 3 'face (car matches))))
+    (should-not (completion-all-completions "%C3" candidates nil 3))
+    (should (equal candidates '("other" "caf%C3%A9")))))
+
+(ert-deftest nucleo-completion-unquoted-fallback-test ()
+  "Keep predicates on the original candidates when matching unquoted text."
+  (let* ((completion-styles '(nucleo))
+         (quoted (propertize "caf%C3%A9" 'completion--unquoted "café"))
+         (table (list quoted "février"))
+         (pred (lambda (candidate) (equal candidate quoted))))
+    (cl-letf (((symbol-function 'nucleo-completion--module-ready-p) #'ignore))
+      (should (equal (completion-all-completions "fé" table pred 2) '("café")))
+      (should (equal (completion-try-completion "ca fé" table pred 5)
+                     '("café" . 4))))))
+
+(ert-deftest nucleo-completion-table-base-size-test ()
+  (let ((completion-ignore-case nil))
+    (cl-labels ((table (_string _pred action)
+                  (cond
+                   ((eq action t) '("foo" "fob" "bar" . 0))
+                   ((eq action 'metadata) nil)
+                   ((eq action nil) "foo"))))
+      (cl-letf (((symbol-function 'nucleo-completion--module-ready-p)
+                 (lambda () t))
+                ((symbol-function 'nucleo-completion-candidates)
+                 (lambda (_needle candidates _ignore-case _by-length
+                                  _alphabetically _limit
+                                  &optional return-all-scores)
+                   (should (equal candidates '("foo" "fob" "bar")))
+                   (nucleo-completion-tests--bundle
+                    '(("foo" 100 nil) ("fob" 90 nil))
+                    return-all-scores))))
+        (pcase-let ((`(,candidates . ,base-size)
+                     (nucleo-completion--split-base-size
+                      (nucleo-completion-all-completions
+                       "fo" #'table nil 2))))
+          (should (equal (nucleo-completion-tests--plain candidates)
+                         '("foo" "fob")))
+          (should (= base-size 0)))))))
+
+(ert-deftest nucleo-completion-base-size-preserves-table-list-test ()
+  "Changing the returned list must not alter a table's shared dotted list."
+  (dolist (size '(0 3))
+    (let* ((shared (cl-list* "foo" "bar" size))
+           (table (lambda (_string _pred action) (when (eq action t) shared)))
+           (result (nucleo-completion-all-completions "" table)))
+      (should (equal result shared))
+      (setcar result "changed")
+      (setcdr (last result) nil)
+      (should (equal shared (cl-list* "foo" "bar" size))))))
+
+(ert-deftest nucleo-completion-prefix-preserves-table-list-test ()
+  "Adding a prefix base size must leave the table's proper list intact."
+  (let* ((shared (list "foo" "bar"))
+         (table (lambda (_string _pred action)
+                  (cond
+                   ((eq (car-safe action) 'boundaries) '(boundaries 2 . 0))
+                   ((eq action t) shared)))))
+    (should (equal (nucleo-completion-all-completions "x/" table nil 2)
+                   '("foo" "bar" . 2)))
+    (should (equal (nucleo-completion-all-completions "x/f" table nil 3)
+                   '("foo" . 2)))
+    (should (equal shared '("foo" "bar")))))
+
+(ert-deftest nucleo-completion-list-table-skips-base-size-scan-test ()
+  "Plain list tables do not need a tail scan for base-size markers."
+  (let ((completion-ignore-case nil))
+    (cl-letf (((symbol-function 'nucleo-completion--module-ready-p)
+               (lambda () nil))
+              ((symbol-function 'nucleo-completion--split-base-size)
+               (lambda (_candidates)
+                 (error "base-size scan should be skipped"))))
+      (should (equal (nucleo-completion-tests--plain
+                      (nucleo-completion-all-completions
+                       "fo" '("foo" "fob" "bar") nil nil))
+                     '("foo" "fob"))))))
+
+(ert-deftest nucleo-completion-try-fallback-after-flex-regexp-error-test ()
+  "A regexp size limit in Flex must not discard a valid fuzzy match."
+  (cl-letf (((symbol-function 'nucleo-completion--module-ready-p)
+             (lambda () nil))
+            ;; Newer Emacs versions can match without building this regexp.
+            ((symbol-function 'completion-flex-try-completion)
+             (lambda (&rest _)
+               (signal 'invalid-regexp '("Regular expression too big")))))
+    (should (equal (nucleo-completion-try-completion
+                    "fb" '("foo" "foobar" "bar") nil 2)
+                   '("foobar" . 6)))
+    (should-not (nucleo-completion-try-completion "fb" '("foo" "bar") nil 2))))
+
+(ert-deftest nucleo-completion-list-table-respects-external-regexp-list-test ()
+  (let ((completion-ignore-case nil)
+        (completion-regexp-list '("bar")))
+    (cl-letf (((symbol-function 'nucleo-completion--module-ready-p)
+               (lambda () nil)))
+      (should-not (nucleo-completion-all-completions
+                   "fo" '("foo" "fob") nil nil)))))
+
+(ert-deftest nucleo-completion-base-size-combines-with-prefix-test ()
+  (should (equal (nucleo-completion--with-base-size "ab" (list "foo") 1)
+                 '("foo" . 3))))
+
+(ert-deftest nucleo-completion-style-test ()
+  (let* ((completion-styles '(nucleo))
+         (table '("foobar" "fxxx" "foo-baz" "" "fb"))
+         (md (completion-metadata "fb" table nil))
+         (all (completion-all-completions "fb" table nil 2 md)))
+    (setcdr (last all) nil)
+    (should (equal (nucleo-completion-tests--plain all)
+                   (if (nucleo-completion--module-ready-p)
+                       '("fb" "foo-baz" "foobar")
+                     '("foobar" "foo-baz" "fb"))))))
+
+(ert-deftest nucleo-completion-file-ignored-extensions-test ()
+  (let ((completion-styles '(nucleo))
+        (completion-category-defaults nil)
+        (completion-category-overrides nil)
+        (completion-ignored-extensions '(".elc"))
+        (minibuffer-completing-file-name t)
+        (table '("foo.el" "fuel.elc")))
+    ;; Multiple terms exercise Nucleo's own filtering even without the module.
+    (should (equal (completion-try-completion "f el" table nil 4)
+                   '("foo.el" . 6)))
+    (let ((all (completion-all-completions "f el" table nil 4)))
+      (should (member "fuel.elc" all))
+      (should (member "foo.el" all)))
+    (should (equal (completion-try-completion "f elc" table nil 5)
+                   '("fuel.elc" . 8)))
+    (let ((minibuffer-completing-file-name nil))
+      (should (equal (completion-try-completion "f el" table nil 4)
+                     '("f el" . 4))))))
+
+(ert-deftest nucleo-completion-flex-nospace-checks-field-only-test ()
+  (let* ((completion-flex-nospace t)
+         (completion-ignore-case nil)
+         (prefix "pre fix/")
+         (input (concat prefix "fo")))
+    (cl-labels ((table (_string _pred action)
+                  (cond
+                   ((eq (car-safe action) 'boundaries)
+                    (cons 'boundaries (cons (length prefix) 0)))
+                   ((eq action t) '("foo" "fob" "bar"))
+                   ((eq action 'metadata) nil)
+                   ((eq action nil) nil))))
+      (pcase-let ((`(,candidates . ,base-size)
+                   (nucleo-completion--split-base-size
+                    (nucleo-completion-all-completions
+                     input #'table nil (length input)))))
+        (should (equal (nucleo-completion-tests--plain candidates)
+                       '("foo" "fob")))
+        (should (= base-size (length prefix)))))))
+
+(ert-deftest nucleo-completion-all-completions-after-point-test ()
+  (let* ((completion-styles '(nucleo))
+         (table '("foo-bar" "foo-baz" "bar-foo"))
+         (md (completion-metadata "fo-b" table nil))
+         (all (completion-all-completions "fo-b" table nil 2 md)))
+    (setcdr (last all) nil)
+    (should (equal (nucleo-completion-tests--plain all)
+                   '("foo-bar" "foo-baz")))))
+
+(ert-deftest nucleo-completion-middle-field-test ()
+  "Match both sides of point and preserve text outside the field."
+  (let ((completion-styles '(nucleo))
+        (input "前/fb/後"))
+    (cl-labels ((table (_string _pred action)
+                  (cond
+                   ((eq (car-safe action) 'boundaries) '(boundaries 2 . 1))
+                   ((eq action t) '("foo" "foobar")))))
+      (should (equal (completion-all-completions input #'table nil 3)
+                     '("foobar" . 2)))
+      (should (equal (completion-try-completion input #'table nil 3)
+                     '("前/foobar/後" . 8))))))
+
+(ert-deftest nucleo-completion-try-space-separated-test ()
+  (let* ((completion-styles '(nucleo))
+         (table '("foo/bar" "bar/foo" "foobar" "foo-qux" "bar-baz"))
+         (md (completion-metadata "foo bar" table nil)))
+    (should (equal (completion-try-completion "foo bar" table nil 7 md)
+                   '("foo bar" . 7)))))
+
+(ert-deftest nucleo-completion-try-preserves-search-terms-test ()
+  (let ((completion-styles '(nucleo))
+        (table '("project-xz" "project-zx" "project-abc")))
+    (should (equal (completion-try-completion "x z" table nil 3)
+                   '("x z" . 3)))
+    (should (equal (completion-try-completion "p j" table nil 3)
+                   '("project-" . 8)))))
+
+(ert-deftest nucleo-completion-try-after-point-filter-test ()
+  (let* ((completion-styles '(nucleo))
+         (table '("foo-qux-bar" "foo-qux-zap" "bar-foo-qux"))
+         (md (completion-metadata "fo qux-b" table nil)))
+    (cl-letf (((symbol-function 'nucleo-completion--module-ready-p)
+               (lambda () nil)))
+      (should (equal (completion-try-completion "fo qux-b" table nil 6 md)
+                     '("foo-qux-bar" . 11))))))
+
+(ert-deftest nucleo-completion-try-filter-reuses-field-state-test ()
+  (let* ((completion-styles '(nucleo))
+         (table '("foo/bar" "bar/foo" "foobar" "foo-qux" "bar-baz"))
+         (md (completion-metadata "foo bar" table nil))
+         (field-state (symbol-function 'nucleo-completion--field-state))
+         (calls 0))
+    (cl-letf (((symbol-function 'nucleo-completion--module-ready-p)
+               (lambda () nil))
+              ((symbol-function 'nucleo-completion--field-state)
+               (lambda (&rest args)
+                 (setq calls (1+ calls))
+                 (apply field-state args))))
+      (should (equal (completion-try-completion "foo bar" table nil 7 md)
+                     '("foo bar" . 7)))
+      (should (= calls 1)))))
+
+(ert-deftest nucleo-completion-try-result-deduplicates-without-delete-dups-test ()
+  (let ((candidate (copy-sequence "foo")))
+    (add-text-properties 0 3 '(face bold) candidate)
+    (cl-letf (((symbol-function 'delete-dups)
+               (lambda (_list)
+                 (error "try-result uses hash-based dedup"))))
+      (should (equal (nucleo-completion--try-result
+                      "f" 1 "" "f" "" (list candidate "foo" "fob"))
+                     '("fo" . 2))))))
+
+(ert-deftest nucleo-completion-try-result-keeps-plain-candidate-keys-test ()
+  (cl-letf (((symbol-function 'substring-no-properties)
+             (lambda (&rest _)
+               (error "Plain try-completion candidates need no string copy"))))
+    (should (equal (nucleo-completion--try-result
+                    "f" 1 "" "f" "" '("foo" "fob"))
+                   '("fo" . 2)))))
+
+(ert-deftest nucleo-completion-try-result-skips-hash-for-pair-test ()
+  (cl-letf (((symbol-function 'make-hash-table)
+             (lambda (&rest _)
+               (error "Two try-completion candidates need no hash table"))))
+    (should (equal (nucleo-completion--try-result
+                    "f" 1 "" "f" "" '("foo" "fob"))
+                   '("fo" . 2)))))
+
+(ert-deftest nucleo-completion-try-result-seen-table-skips-size-scan-test ()
+  (let ((original-make-hash-table (symbol-function 'make-hash-table)))
+    (cl-letf (((symbol-function 'make-hash-table)
+               (lambda (&rest args)
+                 (should-not (memq :size args))
+                 (apply original-make-hash-table args))))
+      (should (equal (nucleo-completion--try-result
+                      "f" 1 "" "f" "" '("foo" "fob" "fox"))
+                     '("fo" . 2))))))
+
+(ert-deftest nucleo-completion-try-exact-after-point-test ()
+  "Keep standard exact-match semantics when only point could move."
+  (let* ((completion-styles '(nucleo))
+         (table '("foo"))
+         (md (completion-metadata "foo" table nil)))
+    (should (eq (completion-try-completion "foo" table nil 2 md)
+                t))))
+
+(ert-deftest nucleo-completion-try-table-terminator-test ()
+  "Honor table-native `try-completion' finalization such as terminators."
+  (let* ((completion-styles '(nucleo))
+         (table (apply-partially #'completion-table-with-terminator
+                                 "/"
+                                 '("foo")))
+         (md (completion-metadata "foo" table nil)))
+    (should (equal (completion-try-completion "foo" table nil 3 md)
+                   '("foo/" . 4))))
+  (let* ((completion-styles '(nucleo))
+         (table (apply-partially #'completion-table-with-terminator
+                                 "/"
+                                 '("foo-bar")))
+         (md (completion-metadata "fb" table nil)))
+    (should (equal (completion-try-completion "fb" table nil 2 md)
+                   '("foo-bar/" . 8)))))
+
+(ert-deftest nucleo-completion-try-table-terminator-after-point-test ()
+  "Merge a table terminator with matching text already after point."
+  (let* ((completion-styles '(nucleo))
+         (table (apply-partially #'completion-table-with-terminator
+                                 "/"
+                                 '("foo")))
+         (md (completion-metadata "fo/" table nil)))
+    (should (equal (completion-try-completion "fo/" table nil 2 md)
+                   '("foo/" . 4)))))
+
+(ert-deftest nucleo-completion-safe-local-booleans-test ()
+  (dolist (option '(nucleo-completion-sort-ties-by-length
+                    nucleo-completion-sort-ties-alphabetically
+                    nucleo-completion-highlight-score-bands
+                    nucleo-completion-pinyin-initials))
+    (should (safe-local-variable-p option t))
+    (should (safe-local-variable-p option nil))
+    (should-not (safe-local-variable-p option 'invalid))))
+
+(ert-deftest nucleo-completion-adjust-metadata-test ()
+  (let ((nucleo-completion--filtering-p t))
+    (should (eq (completion-metadata-get
+                 (nucleo-completion-adjust-metadata '(metadata (category . file)))
+                 'display-sort-function)
+                'identity)))
+  (let ((nucleo-completion--filtering-p nil))
+    (should (equal (nucleo-completion-adjust-metadata
+                    '(metadata (category . file)))
+                   '(metadata (category . file))))))
+
+(ert-deftest nucleo-completion-adjust-metadata-state-is-buffer-local-test ()
+  (with-temp-buffer
+    (setq nucleo-completion--filtering-p t)
+    (should (eq (completion-metadata-get
+                 (nucleo-completion-adjust-metadata '(metadata))
+                 'display-sort-function)
+                'identity)))
+  (with-temp-buffer
+    (should (equal (nucleo-completion-adjust-metadata
+                    '(metadata (category . file)))
+                   '(metadata (category . file))))))
+
+(provide 'nucleo-completion-main-tests)
+;;; nucleo-completion-main-tests.el ends here
