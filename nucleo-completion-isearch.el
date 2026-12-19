@@ -140,7 +140,7 @@ The available languages are set by `nucleo-completion-languages'."
              (eq isearch-regexp-function #'nucleo-completion--isearch-regexp))
     ;; Isearch skips extensions of a failed literal query.  A new reading
     ;; can match even after failure, or before the previous match.
-    (goto-char (max (point-min) (min (point-max) isearch-barrier)))
+    (goto-char isearch-barrier)
     (setq isearch-success t isearch-adjusted t)))
 
 (defun nucleo-completion-isearch-unload-function ()

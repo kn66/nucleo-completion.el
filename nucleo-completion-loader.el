@@ -183,13 +183,12 @@ or deleting a DLL that another Emacs process still has loaded.  Missing,
 incomplete or invalid selectors fall back to the older fixed filename."
   (let* ((selector (expand-file-name "current" directory))
          (digest (when (file-readable-p selector)
-                   (condition-case nil
-                       (with-temp-buffer
-                         (insert-file-contents selector nil 0 66)
-                         (let ((text (string-trim (buffer-string))))
-                           (when (string-match-p "\\`[0-9a-f]\\{64\\}\\'" text)
-                             text)))
-                     (file-error nil))))
+                   (ignore-error file-error
+                     (with-temp-buffer
+                       (insert-file-contents selector nil 0 66)
+                       (let ((text (string-trim (buffer-string))))
+                         (when (string-match-p "\\`[0-9a-f]\\{64\\}\\'" text)
+                           text))))))
          (selected (and digest
                         (nucleo-completion--module-file-for-digest
                          directory library digest))))

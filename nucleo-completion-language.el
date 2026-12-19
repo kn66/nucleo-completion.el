@@ -177,11 +177,9 @@ initials or romaji letters."
   "Return non-nil when REGEXP is a valid regexp string."
   (and (stringp regexp)
        (not (string-empty-p regexp))
-       (condition-case nil
-           (progn
-             (string-match-p regexp "")
-             t)
-         (invalid-regexp nil))))
+       (ignore-error invalid-regexp
+         (string-match-p regexp "")
+         t)))
 
 (defun nucleo-completion--maybe-warn-regexp-function-error
     (function term error-message)

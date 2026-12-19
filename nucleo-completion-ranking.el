@@ -105,10 +105,7 @@ equal-scoring."
 
 (defun nucleo-completion--propertize-score (candidate score)
   "Return a copy of CANDIDATE carrying SCORE as a text property."
-  (let ((copy (copy-sequence candidate)))
-    (put-text-property 0 (length copy)
-                       nucleo-completion--score-property score copy)
-    copy))
+  (propertize candidate nucleo-completion--score-property score))
 
 (defun nucleo-completion--ensure-score-properties (bundle &optional fuzzy-range)
   "Attach BUNDLE scores after restoring the original candidate strings.

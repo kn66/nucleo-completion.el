@@ -341,9 +341,8 @@ TABLE, PRED, and POINT follow `completion-try-completion' semantics."
               (unless (or module-p expanded (bound-and-true-p completion-flex-nospace)
                           (string-match-p "[[:space:]]" pattern))
                 ;; Long terms can exceed Emacs's regexp size limit.
-                (condition-case nil
-                    (completion-flex-try-completion string table pred point)
-                  (invalid-regexp nil)))))
+                (ignore-error invalid-regexp
+                  (completion-flex-try-completion string table pred point)))))
         ;; Flex may split an emoji at point and append a shared suffix.
         ;; Recover the matching rows before deciding the insertion boundary.
         (if (and flex-result
