@@ -259,12 +259,13 @@ initials or romaji letters."
 (defun nucleo-completion--language-match-text (candidate)
   "Replace non-Unicode characters in CANDIDATE without shifting offsets."
   ;; Completion frontends may embed characters the module cannot read.
-  (let ((max nucleo-completion--max-unicode-codepoint))
-    (apply #'string
-           (cl-loop for ch across candidate
-                    collect (if (or (> ch max) (<= #xd800 ch #xdfff))
-                                #xfffd
-                              ch)))))
+  (cl-map 'string
+          (lambda (ch)
+            (if (or (> ch nucleo-completion--max-unicode-codepoint)
+                    (<= #xd800 ch #xdfff))
+                #xfffd
+              ch))
+          candidate))
 
 (defun nucleo-completion--language-match (matcher candidate start)
   "Find MATCHER's next match in CANDIDATE at or after character START."
