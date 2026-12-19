@@ -131,43 +131,19 @@
     (should (equal (nucleo-completion--module-release-directory-name)
                    "v1.2.3"))))
 
-(ert-deftest nucleo-completion-stale-installed-module-directories-test ()
-  (let* ((root (make-temp-file "nucleo-completion-test-" t))
-         (nucleo-completion-module-directory
-          (expand-file-name "modules" root))
-         (nucleo-completion-required-module-version "9.8.7")
-         (system-type 'gnu/linux)
-         (system-configuration "x86_64-pc-linux-gnu")
-         (library "libnucleo_completion_module.so")
-         (current-dir
-          (expand-file-name
-           "v9.8.7/x86_64-unknown-linux-gnu"
-           nucleo-completion-module-directory))
-         (old-dir
-          (expand-file-name
-           "v9.8.6/x86_64-unknown-linux-gnu"
-           nucleo-completion-module-directory))
-         (latest-dir
-          (expand-file-name
-           "latest/x86_64-unknown-linux-gnu"
-           nucleo-completion-module-directory)))
+(ert-deftest nucleo-completion-module-skips-other-release-directories-test ()
+  "Do not initialize a resident module from a previous installation."
+  (let* ((nucleo-completion-module-directory (make-temp-file "nucleo-install-" t))
+         (nucleo-completion-module-file nil)
+         (nucleo-completion-module-release-tag nil)
+         (old (expand-file-name "v0.1.21/platform" nucleo-completion-module-directory))
+         (file (expand-file-name (nucleo-completion--rust-library-name) old)))
     (unwind-protect
-        (progn
-          (dolist (dir (list current-dir old-dir latest-dir))
-            (make-directory dir t)
-            (with-temp-file (expand-file-name library dir)
-              (insert "module")))
-          (let* ((digest (secure-hash 'sha256 "module"))
-                 (selected (concat "libnucleo_completion_module-" digest ".so")))
-            (rename-file (expand-file-name library old-dir)
-                         (expand-file-name selected old-dir))
-            (with-temp-file (expand-file-name "current" old-dir)
-              (insert digest "\n")))
-          (let ((dirs (nucleo-completion--stale-installed-module-directories)))
-            (should (member old-dir dirs))
-            (should (member latest-dir dirs))
-            (should-not (member current-dir dirs))))
-      (delete-directory root t))))
+        (cl-letf (((symbol-function 'nucleo-completion--module-install-triple) (lambda () "platform")))
+          (make-directory old t)
+          (write-region "" nil file)
+          (should-not (member file (nucleo-completion--module-candidates))))
+      (delete-directory nucleo-completion-module-directory t))))
 
 (ert-deftest nucleo-completion-module-selector-falls-back-to-legacy-test ()
   (let* ((directory (make-temp-file "nucleo-selector-test-" t))
@@ -256,83 +232,32 @@
                      '(("/tmp/nucleo-a.so" . "Cannot load /tmp/nucleo-a.so")
                        ("/tmp/nucleo-b.so" . "Cannot load /tmp/nucleo-b.so")))))))
 
-(ert-deftest nucleo-completion-load-module-warns-stale-installed-module-test ()
-  (let* ((root (make-temp-file "nucleo-completion-test-" t))
-         (nucleo-completion-module-directory
-          (expand-file-name "modules" root))
-         (nucleo-completion-required-module-version "9.8.7")
-         (nucleo-completion--loaded-module-file nil)
-         (nucleo-completion--stale-module-warning-shown nil)
-         (nucleo-completion--module-version-warning-shown nil)
-         (old-file
-          (expand-file-name
-           "v9.8.6/x86_64-unknown-linux-gnu/libnucleo_completion_module.so"
-           nucleo-completion-module-directory))
-         warnings
-         (original-featurep (symbol-function 'featurep)))
-    (unwind-protect
-        (progn
-          (make-directory (file-name-directory old-file) t)
-          (with-temp-file old-file
-            (insert "module"))
-          (cl-letf (((symbol-function 'featurep)
-                     (lambda (feature &optional subfeature)
-                       (if (eq feature 'nucleo-completion-module)
-                           nil
-                         (funcall original-featurep feature subfeature))))
-                    ((symbol-function 'nucleo-completion--module-candidates)
-                     (lambda () (list old-file)))
-                    ((symbol-function 'module-load)
-                     (lambda (_file) t))
-                    ((symbol-function 'nucleo-completion-module-version)
-                     (lambda () "9.8.7"))
-                    ((symbol-function 'display-warning)
-                     (lambda (type message &optional level buffer-name)
-                       (push (list type message level buffer-name) warnings))))
-            (nucleo-completion--load-module)
-            (should (equal nucleo-completion--loaded-module-file old-file))
-            (should (cl-some
-                     (lambda (warning)
-                       (string-match-p "expects module release v9.8.7"
-                                       (cadr warning)))
-                     warnings))))
-      (delete-directory root t))))
-
-(ert-deftest nucleo-completion-requires-bundle-module-api-test ()
-  (cl-letf (((symbol-function 'nucleo-completion-candidates)
-             (lambda (_needle _candidates _ignore-case _by-length
-                              _alphabetically _limit)
-               nil)))
-    (should-error
-     (nucleo-completion--call-module "fb" '("fb") nil 0 nil)
-     :type 'wrong-number-of-arguments)))
-
 (ert-deftest nucleo-completion-module-ready-checks-version-test ()
-  (let ((nucleo-completion-required-module-version "9.8.7")
+  "An incompatible resident module must not supply any language matchers."
+  (let ((original-featurep (symbol-function 'featurep))
+        (nucleo-completion-languages '(japanese chinese korean))
+        (nucleo-completion-regexp-functions nil)
+        (nucleo-completion-required-module-version "9.8.7")
         (nucleo-completion--module-version-warning-shown nil)
+        (version "9.8.6")
         warnings)
-    (cl-letf (((symbol-function 'nucleo-completion-candidates)
-               (lambda (&rest _) nil))
-              ((symbol-function 'nucleo-completion-module-version)
-               (lambda () "9.8.6"))
+    (cl-letf (((symbol-function 'featurep)
+               (lambda (feature &optional subfeature)
+                 (or (eq feature 'nucleo-completion-module)
+                     (funcall original-featurep feature subfeature))))
+              ((symbol-function 'nucleo-completion-scan) #'ignore)
+              ((symbol-function 'nucleo-completion-module-version) (lambda () version))
               ((symbol-function 'display-warning)
-               (lambda (type message &optional level buffer-name)
-                 (push (list type message level buffer-name) warnings))))
+               (lambda (_type message &rest _) (push message warnings))))
       (should-not (nucleo-completion--module-ready-p))
+      (should-not (nucleo-completion--regexp-expanders))
       (should (= (length warnings) 1))
-      (should (string-match-p "expects 9.8.7" (cadar warnings)))
-      (should-not (nucleo-completion--module-ready-p))
-      (should (= (length warnings) 1))))
-  (let ((nucleo-completion-required-module-version "9.8.7")
-        (nucleo-completion--module-version-warning-shown nil))
-    (cl-letf (((symbol-function 'nucleo-completion-candidates)
-               (lambda (&rest _) nil))
-              ((symbol-function 'nucleo-completion-module-version)
-               (lambda () "9.8.7"))
-              ((symbol-function 'display-warning)
-               (lambda (&rest _)
-                 (error "Compatible module must not warn"))))
-      (should (nucleo-completion--module-ready-p)))))
+      (should (string-match-p "expects 9.8.7" (car warnings)))
+      (setq version "9.8.7")
+      (should (nucleo-completion--module-ready-p))
+      (cl-letf (((symbol-function 'nucleo-completion-scan) nil))
+        (should-not (nucleo-completion--module-ready-p)))
+      (should (= (length warnings) 1)))))
 
 (provide 'nucleo-completion-loader-tests)
 ;;; nucleo-completion-loader-tests.el ends here

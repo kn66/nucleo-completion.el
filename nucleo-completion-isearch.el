@@ -78,17 +78,12 @@ The available languages are set by `nucleo-completion-languages'."
                    (eq isearch-regexp-function #'nucleo-completion--isearch-regexp))
           (setq isearch-regexp-function nil))))))
 
-(defun nucleo-completion--module-supports-isearch-p ()
-  "Return non-nil when the loaded module supports Isearch expansion."
-  (and (nucleo-completion--module-ready-p)
-       (fboundp 'nucleo-completion-isearch-regexp)))
-
 (defun nucleo-completion--isearch-enable-expansion ()
   "Enable language expansion for a literal Isearch when available."
   (when (and (not isearch-regexp)
              (not isearch-regexp-function)
              nucleo-completion-languages
-             (nucleo-completion--module-supports-isearch-p))
+             (nucleo-completion--module-ready-p))
     (setq isearch-regexp-function #'nucleo-completion--isearch-regexp))
   (when (eq isearch-regexp-function #'nucleo-completion--isearch-regexp)
     (add-function :around (var isearch-push-state-function)
@@ -109,7 +104,7 @@ The available languages are set by `nucleo-completion-languages'."
   (let ((literal (regexp-quote query)))
     (if (and nucleo-completion-isearch-mode
              (not (string-empty-p query))
-             (nucleo-completion--module-supports-isearch-p))
+             (nucleo-completion--module-ready-p))
         (let* ((minimum (nucleo-completion--regexp-minimum-term-length))
                (key (list query (copy-sequence nucleo-completion-languages)
                           minimum case-fold-search

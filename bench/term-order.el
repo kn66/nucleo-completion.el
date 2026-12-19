@@ -56,13 +56,10 @@
   "Time completion on FILES for each (QUERY . EXPECTED-FILES) in CASES."
   (unless (and (integerp nucleo-benchmark-iterations) (> nucleo-benchmark-iterations 0))
     (error "Expected a positive number of trials"))
-  (when (and nucleo-benchmark-compare-pattern-groups
-             (not nucleo-completion--native-pattern-groups))
-    (error "Rebuild the module with native pattern groups"))
   (princ (format "\n%d files\n" (length files)))
   (let ((modes (if nucleo-benchmark-compare-pattern-groups
                    '(nil t)
-                 (list nucleo-completion--native-pattern-groups)))
+                 '(t)))
         (wall (make-hash-table :test #'equal))
         (cpu (make-hash-table :test #'equal))
         (collections (make-hash-table :test #'equal)))
@@ -71,8 +68,10 @@
       (dolist (case (if (cl-oddp round) (reverse cases) cases))
         (let ((query (car case)) previous)
           (dolist (mode (if (cl-oddp round) (reverse modes) modes))
-            (let ((nucleo-completion--native-pattern-groups mode)
-                  (key (cons query mode)))
+            (cl-letf (((symbol-function 'nucleo-completion--mixed-pattern-groups)
+                       (if mode (symbol-function 'nucleo-completion--mixed-pattern-groups)
+                         #'ignore))
+                      (key (cons query mode)))
               (garbage-collect)
               (let* ((gc-before gcs-done)
                      (start (current-time))
@@ -95,7 +94,7 @@
         (let ((key (cons (car case) mode)))
           (princ (format "%s%-20s %6d hits  wall %s  CPU %s  %d GC\n"
                          (cond ((not nucleo-benchmark-compare-pattern-groups) "")
-                               (mode "native  ") (t "legacy  "))
+                               (mode "native   ") (t "per-term "))
                          (car case) (length (cdr case))
                          (nucleo-benchmark--timing-summary (gethash key wall))
                          (nucleo-benchmark--timing-summary (gethash key cpu))

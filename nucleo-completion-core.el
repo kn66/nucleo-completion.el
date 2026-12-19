@@ -5,7 +5,7 @@
 
 ;;; Commentary:
 
-;; Shared term parsing, per-pass caches and string checks.
+;; Shared term parsing, the completion pass cache and string checks.
 
 ;;; Code:
 
@@ -35,32 +35,48 @@ must be stripped before crossing the FFI boundary.")
   (or (text-properties-at 0 string)
       (next-property-change 0 string)))
 
-(defvar nucleo-completion--terms-cache nil
-  "Cache for split search terms during one completion pass.")
+(defvar nucleo-completion--pass-cache nil
+  "Search data shared by filtering and highlighting one completion result.")
 
-(defvar nucleo-completion--subsequence-regexp-cache nil
-  "Cache for fuzzy subsequence regexps during one completion pass.")
-
-(defun nucleo-completion--cached (cache key producer)
-  "Return CACHE value for KEY, computing it with PRODUCER when absent.
-When CACHE is not a hash table, call PRODUCER without caching."
-  (if (hash-table-p cache)
-      (let ((cached (gethash key cache :missing)))
-        (if (not (eq cached :missing))
-            cached
-          (puthash key (funcall producer) cache)))
+(defun nucleo-completion--cached (key producer)
+  "Compute KEY with PRODUCER once per completion pass, including nil results.
+Use a symbol or a cons tagged with the kind of search data."
+  (if-let* ((cache nucleo-completion--pass-cache))
+      (let ((value (gethash key cache :missing)))
+        (if (eq value :missing)
+            (puthash key (funcall producer) cache)
+          value))
     (funcall producer)))
+
+(defun nucleo-completion--unicode-string-p (string)
+  "Return non-nil when every character in STRING is a Unicode codepoint."
+  (cl-loop for character across string
+           always (<= character nucleo-completion--max-unicode-codepoint)))
+
+(defun nucleo-completion--make-pass-cache (pattern)
+  "Keep PATTERN encoding constraints in effect through lazy highlighting.
+Raw filename bytes cannot cross the module boundary.  Removing them
+from the query would make distinct filenames match."
+  (let ((cache (make-hash-table :test #'equal)))
+    (unless (nucleo-completion--unicode-string-p pattern)
+      (puthash 'non-unicode-pattern t cache))
+    cache))
+
+(defun nucleo-completion--native-matcher-p ()
+  "Return non-nil when the current search can use the Rust matcher."
+  (and (not (and nucleo-completion--pass-cache
+                 (gethash 'non-unicode-pattern nucleo-completion--pass-cache)))
+       (nucleo-completion--module-ready-p)))
 
 (defvar completion-flex-nospace)
 
 (defun nucleo-completion--terms (pattern)
   "Split PATTERN into non-empty terms using the active matcher's syntax."
   (nucleo-completion--cached
-   nucleo-completion--terms-cache
-   pattern
+   (cons 'terms pattern)
    (lambda ()
      (save-match-data
-       (if (nucleo-completion--module-ready-p)
+       (if (nucleo-completion--native-matcher-p)
            ;; Nucleo splits only on unescaped ASCII spaces.  Keep the
            ;; escapes intact for the module's pattern parser.
            (let ((start 0) terms)

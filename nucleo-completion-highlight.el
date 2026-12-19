@@ -66,9 +66,6 @@ This option only affects high-score candidates when
 A preview can restore an earlier callback.  Weak keys let Emacs
 collect discarded callbacks and their completion caches.")
 
-(defvar nucleo-completion--exact-word-regexp-cache nil
-  "Cache for exact word regexps during one completion pass.")
-
 (defun nucleo-completion--highlight-limit ()
   "Return a sanitized value for eager or module highlight limits."
   (or (nucleo-completion--nonnegative-integer-or-nil
@@ -85,17 +82,13 @@ collect discarded callbacks and their completion caches.")
 (defun nucleo-completion--exact-word-regexps (needle)
   "Return regexps that match NEEDLE terms as complete words."
   (nucleo-completion--cached
-   nucleo-completion--exact-word-regexp-cache
-   needle
-   (lambda () (nucleo-completion--exact-word-regexps-1 needle))))
-
-(defun nucleo-completion--exact-word-regexps-1 (needle)
-  "Return uncached regexps that match NEEDLE terms as complete words."
-  (mapcar (lambda (term)
-            (rx (or string-start (not (any alnum "_")))
-                (literal term)
-                (or string-end (not (any alnum "_")))))
-          (nucleo-completion--terms needle)))
+   (cons 'exact-words needle)
+   (lambda ()
+     (mapcar (lambda (term)
+               (rx (or string-start (not (any alnum "_")))
+                   (literal term)
+                   (or string-end (not (any alnum "_")))))
+             (nucleo-completion--terms needle)))))
 
 (defun nucleo-completion--exact-word-match-p (needle candidate)
   "Return non-nil when every NEEDLE term occurs as a word in CANDIDATE."
@@ -108,22 +101,11 @@ collect discarded callbacks and their completion caches.")
     (needle candidate score max-score)
   "Return non-nil if CANDIDATE belongs to NEEDLE's high score band.
 SCORE is compared to MAX-SCORE."
-  (or (nucleo-completion--numeric-high-score-p score max-score)
+  (or (and (numberp score)
+           (numberp max-score)
+           (> max-score 0)
+           (>= score (* max-score (nucleo-completion--high-score-ratio))))
       (nucleo-completion--exact-word-match-p needle candidate)))
-
-(defun nucleo-completion--numeric-high-score-p (score max-score)
-  "Return non-nil when SCORE is high enough relative to MAX-SCORE."
-  (and (numberp score)
-       (numberp max-score)
-       (> max-score 0)
-       (>= score (* max-score
-                    (nucleo-completion--high-score-ratio)))))
-
-(defun nucleo-completion--score-band-needs-exact-cache-p (score max-score)
-  "Return non-nil when SCORE may need exact-word fallback under MAX-SCORE."
-  (and nucleo-completion-highlight-score-bands
-       score
-       (not (nucleo-completion--numeric-high-score-p score max-score))))
 
 (defun nucleo-completion--high-score-ratio ()
   "Return `nucleo-completion-high-score-ratio' clamped to [0, 1]."
@@ -139,17 +121,6 @@ SCORE is compared to MAX-SCORE."
       (append '(nucleo-completion-high-score-face)
               nucleo-completion-high-score-emphasis)
     'nucleo-completion-low-score-face))
-
-(defun nucleo-completion--apply-score-band
-    (needle haystack score max-score)
-  "Apply a score-band background to HAYSTACK for NEEDLE.
-SCORE is compared to MAX-SCORE."
-  (when (and nucleo-completion-highlight-score-bands score)
-    (add-face-text-property
-     0 (length haystack)
-     (nucleo-completion--score-band-face needle haystack score max-score)
-     t haystack))
-  haystack)
 
 (defun nucleo-completion--highlight-regexp (regexp haystack)
   "Highlight REGEXP matches in HAYSTACK."
@@ -184,36 +155,37 @@ SCORE is compared to MAX-SCORE."
 
 (defun nucleo-completion--highlight-indices (terms haystack)
   "Find fuzzy positions for TERMS in HAYSTACK.
-An expansion can satisfy one term without a Nucleo match for the
-whole query.  Match the other terms independently to preserve
-Nucleo's normalization and pattern syntax."
-  (let ((candidate
-         (and (cdr terms)
-              (nucleo-completion--module-ready-p)
-              (nucleo-completion--regexp-expanders)
-              (cl-some #'nucleo-completion--regexp-function-regexps terms)
-              ;; Scrubbing would shift indices past disambiguation characters.
-              (if (nucleo-completion--unicode-string-p haystack)
-                  haystack
-                (nucleo-completion--language-match-text haystack)))))
-    (cl-loop for term in terms
-             ;; Retain the earliest subsequence for ordinary fuzzy terms.
-             ;; Module offsets can count graphemes instead of buffer characters.
-             for literal = (unless (and candidate
-                                        (nucleo-completion--pattern-constraint-p term))
-                             (nucleo-completion--subsequence-indices term haystack))
-             for info = (and (not literal) candidate
-                             (car (nucleo-completion--bundle-top-info
-                                   (nucleo-completion--module-results
-                                    term (list candidate) completion-ignore-case 1))))
-             append (or literal (and info (nucleo-completion--top-info-indices info))))))
+Match terms independently because a language expansion can satisfy
+one term without a Nucleo match for the whole query."
+  (cl-loop with native = (nucleo-completion--native-matcher-p)
+           ;; A literal kana can be just the base of a different voiced kana.
+           with combining = (and native (string-match-p "\\c^" haystack))
+           for term in terms
+           for constraint = (and native
+                                 (or combining
+                                     (string-match-p "\\c^" term)
+                                     (nucleo-completion--pattern-constraint-p term)))
+           ;; Keep the earliest subsequence for ordinary fuzzy terms.
+           for literal = (unless constraint
+                           (nucleo-completion--subsequence-indices term haystack))
+           if literal append literal
+           ;; Nucleo can normalize graphemes on either side of the match.
+           else if (and native (or constraint
+                                   (string-match-p "[^[:ascii:]]" term)
+                                   (string-match-p "[^[:ascii:]]" haystack)))
+           append
+           (let* ((bundle (nucleo-completion--module-results
+                           term (list haystack) completion-ignore-case 1))
+                  (info (car (nucleo-completion--bundle-top-info bundle))))
+             (and info (nucleo-completion--top-info-indices info)))))
 
 (defun nucleo-completion-highlight (needle haystack &optional indices)
   "Highlight destructively the NEEDLE matches in HAYSTACK.
 When INDICES is non-nil, highlight those precomputed match
 positions instead of recomputing a subsequence match."
   (let* ((case-fold-search completion-ignore-case)
-         (terms (and (or (not indices) (nucleo-completion--regexp-expanders))
+         (expanders (nucleo-completion--regexp-expanders))
+         (terms (and (or (not indices) expanders)
                      (nucleo-completion--terms needle))))
     (dolist (index (or indices (nucleo-completion--highlight-indices terms haystack)))
       (when (and (integerp index)
@@ -221,7 +193,7 @@ positions instead of recomputing a subsequence match."
                  (< index (length haystack)))
         (add-face-text-property index (1+ index)
                                 'completions-common-part nil haystack)))
-    (when (nucleo-completion--regexp-expanders)
+    (when expanders
       (save-match-data
         (dolist (term terms)
           (dolist (matcher (nucleo-completion--regexp-function-regexps term))
@@ -234,35 +206,37 @@ positions instead of recomputing a subsequence match."
     (needle haystack &optional score max-score indices)
   "Highlight HAYSTACK against NEEDLE with match and optional score-band faces.
 SCORE is compared to MAX-SCORE when both are non-nil."
-  (setq haystack (nucleo-completion--apply-score-band
-                  needle haystack score max-score))
+  (when (and nucleo-completion-highlight-score-bands score)
+    (add-face-text-property
+     0 (length haystack)
+     (nucleo-completion--score-band-face needle haystack score max-score)
+     t haystack))
   (nucleo-completion-highlight needle haystack indices))
 
 (defun nucleo-completion--install-lazy-highlight
     (needle top-info max-score &optional ignore-scores)
   "Install lazy highlighting for NEEDLE.
-TOP-INFO provides score and index lookup data.  MAX-SCORE is used
-for score-band classification.  IGNORE-SCORES suppresses score properties
-from an older result reused after an interruption.
-The callback retains only this result's pass caches and settings."
-  (let ((regexp-cache nucleo-completion--regexp-cache)
-        (terms-cache nucleo-completion--terms-cache)
+TOP-INFO provides score and index lookup data.  MAX-SCORE is the best
+score or `regexp-only' when all matches share the synthetic score of 1.
+IGNORE-SCORES suppresses score properties from an older result reused
+after an interruption.
+The callback retains only this result's cache and settings."
+  (let ((cache nucleo-completion--pass-cache)
         (languages (copy-sequence nucleo-completion-languages))
         (pinyin-initials nucleo-completion-pinyin-initials)
         (migemo-files (copy-sequence nucleo-completion-migemo-dictionary-files))
         (regexp-functions (copy-sequence nucleo-completion-regexp-functions))
         (minimum-term-length nucleo-completion-regexp-minimum-term-length)
         (ignore-case completion-ignore-case)
+        (shared-score (and (eq max-score 'regexp-only) 1))
         (score-bands nucleo-completion-highlight-score-bands)
         (score-ratio nucleo-completion-high-score-ratio)
         (score-emphasis (copy-sequence nucleo-completion-high-score-emphasis))
         (info-hash (and top-info
-                        (nucleo-completion--top-info-hash top-info)))
-        exact-word-regexp-cache)
+                        (nucleo-completion--top-info-hash top-info))))
     (setq completion-lazy-hilit-fn
           (lambda (candidate)
-            (let* ((nucleo-completion--regexp-cache regexp-cache)
-                   (nucleo-completion--terms-cache terms-cache)
+            (let* ((nucleo-completion--pass-cache cache)
                    (nucleo-completion-languages languages)
                    (nucleo-completion-pinyin-initials pinyin-initials)
                    (nucleo-completion-migemo-dictionary-files migemo-files)
@@ -275,7 +249,8 @@ The callback retains only this result's pass caches and settings."
                    (info (and info-hash
                               (gethash candidate info-hash)))
                    (score (and (not ignore-scores)
-                               (or (and info
+                               (or shared-score
+                                   (and info
                                         (nucleo-completion--top-info-score
                                          info))
                                    (nucleo-completion--candidate-score
@@ -283,15 +258,8 @@ The callback retains only this result's pass caches and settings."
                    (indices (and info
                                  (nucleo-completion--top-info-indices
                                   info))))
-              (when (and (nucleo-completion--score-band-needs-exact-cache-p
-                          score max-score)
-                         (not exact-word-regexp-cache))
-                (setq exact-word-regexp-cache
-                      (make-hash-table :test #'equal)))
-              (let ((nucleo-completion--exact-word-regexp-cache
-                     exact-word-regexp-cache))
-                (nucleo-completion--highlight-candidate
-                 needle candidate score max-score indices))))))
+              (nucleo-completion--highlight-candidate
+               needle candidate score (or shared-score max-score) indices)))))
   (puthash completion-lazy-hilit-fn t nucleo-completion--highlight-callbacks)
   (when (and (bound-and-true-p completion-lazy-hilit) (minibufferp))
     (setq nucleo-completion--lazy-highlight
@@ -301,8 +269,9 @@ The callback retains only this result's pass caches and settings."
     (needle all top-info max-score highlight-limit lazy-hilit-p
             &optional ignore-scores)
   "Apply lazy or eager highlighting setup to ALL.
-NEEDLE is the current completion pattern.  TOP-INFO, MAX-SCORE,
-and HIGHLIGHT-LIMIT provide module metadata.  LAZY-HILIT-P
+NEEDLE is the current completion pattern.  TOP-INFO and MAX-SCORE
+describe matches as in `nucleo-completion--install-lazy-highlight'.
+HIGHLIGHT-LIMIT bounds eager highlighting.  LAZY-HILIT-P
 selects lazy highlighting.  IGNORE-SCORES skips scores from a
 previous query when reusing interrupted results."
   ;; `completion-lazy-hilit' copies each string before calling the destructive

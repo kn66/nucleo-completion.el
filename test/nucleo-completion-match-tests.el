@@ -4,23 +4,17 @@
 
 (ert-deftest nucleo-completion-subsequence-regexp-test ()
   (let ((case-fold-search nil)
-        (regexp (concat "\\`" (nucleo-completion--subsequence-regexp "f.b"))))
+        (regexp (nucleo-completion--term-fuzzy-regexp "f.b")))
     (should (string-match-p regexp "foo.bar"))
     (should-not (string-match-p regexp "foo-baz"))))
 
 (ert-deftest nucleo-completion-subsequence-regexp-native-newline-test ()
-  (skip-unless (fboundp 'nucleo-completion-candidates-with-regexp-groups))
+  (skip-unless (fboundp 'nucleo-completion-scan))
   (let* ((regexp (nucleo-completion--term-fuzzy-regexp "f.b"))
-         (bundle (nucleo-completion-candidates-with-regexp-groups
-                  "unmatched" '("f\n.b" "f-b") nil nil nil nil 0 nil
-                  (list (list regexp)))))
-    (should (equal (nth 3 bundle) '("f\n.b")))))
-
-(ert-deftest nucleo-completion-subsequence-regexp-cache-test ()
-  (let ((nucleo-completion--subsequence-regexp-cache
-         (make-hash-table :test #'equal)))
-    (should (eq (nucleo-completion--subsequence-regexp "fb")
-                (nucleo-completion--subsequence-regexp "fb")))))
+         (bundle (nucleo-completion-scan
+                  "unmatched" '("f\n.b" "f-b") nil nil nil 0 nil nil
+                  (list (list regexp)) 'before nil)))
+    (should (equal (car bundle) '("f\n.b")))))
 
 (ert-deftest nucleo-completion-fallback-independent-terms-test ()
   (let ((completion-regexp-list '("keep"))
@@ -33,56 +27,26 @@
                        "nihon fb" '("f-b日本keep" "日本keep" "fb日本drop")))
                      '("f-b日本keep"))))))
 
-(ert-deftest nucleo-completion-regexp-only-groups-skip-expanded-fuzzy-test ()
+(ert-deftest nucleo-completion-regexp-only-candidates-require-an-expansion-test ()
   (let ((nucleo-completion-regexp-functions
          (list (lambda (term)
-                 (when (string= term "nihon")
-                   "日本")))))
-    (should (equal (nucleo-completion--regexp-only-regexp-groups "nihon go")
-                   (list '("日本")
-                         (list (concat "\\`"
-                                       (nucleo-completion--subsequence-regexp
-                                        "go"))))))))
+                 (cdr (assoc term '(("nihon" . "日本") ("rpt" . "報告"))))))))
+    (should (equal (nucleo-completion--regexp-only-candidates
+                    "nihon rpt"
+                    '("日本-report" "n-i-h-o-n報告" "日本報告"
+                      "n-i-h-o-n report" "日本-notes")
+                    nil)
+                   '("日本-report" "n-i-h-o-n報告" "日本報告")))))
 
-(ert-deftest nucleo-completion-regexp-only-groups-require-an-expansion-test ()
-  (let* ((nucleo-completion-languages nil)
-         (nucleo-completion-regexp-functions
-          (list (lambda (term)
-                  (cdr (assoc term '(("nihon" . "日本") ("rpt" . "報告")))))))
-         (groups (nucleo-completion--regexp-only-regexp-groups "nihon rpt")))
-    (should (nucleo-completion--regexp-match-p groups "日本-report"))
-    (should (nucleo-completion--regexp-match-p groups "n-i-h-o-n報告"))
-    (should (nucleo-completion--regexp-match-p groups "日本報告"))
-    (should-not (nucleo-completion--regexp-match-p groups "n-i-h-o-n report"))
-    (should-not (nucleo-completion--regexp-match-p groups "日本-notes"))))
-
-(ert-deftest nucleo-completion-regexp-only-empty-module-skips-seen-table-test ()
+(ert-deftest nucleo-completion-regexp-only-candidates-omit-module-matches-test ()
   (let ((nucleo-completion-regexp-functions
          (list (lambda (term)
-                 (when (string= term "nihon")
-                   "日本")))))
-    (cl-letf (((symbol-function 'make-hash-table)
-               (lambda (&rest _)
-                 (error "Empty module results need no seen table"))))
-      (should (equal (nucleo-completion--regexp-only-candidates
-                      "nihon" '("roman-nihon" "日本" "miss") nil)
-                     '("日本"))))))
-
-(ert-deftest nucleo-completion-regexp-only-seen-table-skips-size-scan-test ()
-  (let ((nucleo-completion-regexp-functions
-         (list (lambda (term)
-                 (when (string= term "nihon")
-                   "日本"))))
-        (original-make-hash-table (symbol-function 'make-hash-table)))
-    (cl-letf (((symbol-function 'make-hash-table)
-               (lambda (&rest args)
-                 (should-not (memq :size args))
-                 (apply original-make-hash-table args))))
-      (should (equal (nucleo-completion--regexp-only-candidates
-                      "nihon"
-                      '("roman-nihon" "日本" "miss")
-                      '("roman-nihon"))
-                     '("日本"))))))
+                 (when (string= term "nihon") "日本")))))
+    (should (equal (nucleo-completion--regexp-only-candidates
+                    "nihon go"
+                    '("日本-go" "日本-gone" "日本" "nihon-go")
+                    (list (propertize "日本-go" 'face 'bold)))
+                   '("日本-gone")))))
 
 (provide 'nucleo-completion-match-tests)
 ;;; nucleo-completion-match-tests.el ends here

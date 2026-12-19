@@ -1,27 +1,19 @@
 //! Emacs entry points for reading expansion, dictionaries and direct language matches.
 
-use std::borrow::Cow;
-
 use emacs::{defun, Env, IntoLisp, Result, Value};
 
 use crate::{filename, hangul, language_filename, languages, migemo, migemo_dictionary};
 
 // Normalize only lookup syntax understood by the language matchers.  Candidate
 // text and generic fuzzy patterns must retain their original characters.
-fn normalize_language_query(query: &str) -> Cow<'_, str> {
-    fn normalize_char(ch: char) -> char {
-        if ch == '’' {
-            '\''
-        } else {
-            filename::fold_width(ch)
-        }
-    }
-
-    if query.chars().any(|ch| normalize_char(ch) != ch) {
-        Cow::Owned(query.chars().map(normalize_char).collect())
-    } else {
-        Cow::Borrowed(query)
-    }
+fn normalize_language_query(query: &str) -> String {
+    query
+        .chars()
+        .map(|ch| match ch {
+            '’' => '\'',
+            _ => filename::fold_width(ch),
+        })
+        .collect()
 }
 
 /// Return an Emacs regexp for TERM using the bundled Japanese dictionary.
@@ -212,11 +204,11 @@ mod tests {
     use super::*;
 
     #[test]
-    fn language_query_normalization_is_narrow_and_borrows_unchanged_input() {
-        assert!(matches!(
+    fn language_query_normalization_is_narrow() {
+        assert_eq!(
             normalize_language_query("lüe4 한글 日本語！"),
-            Cow::Borrowed(_)
-        ));
+            "lüe4 한글 日本語！"
+        );
         assert_eq!(
             normalize_language_query("Ａｚ０９－＿．＇：’！"),
             "Az09-_.':'！"

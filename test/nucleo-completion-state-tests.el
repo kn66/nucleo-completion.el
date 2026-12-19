@@ -4,17 +4,22 @@
 
 (ert-deftest nucleo-completion-interrupt-keeps-last-filtered-result-test ()
   (let ((completion-ignore-case nil)
-        (nucleo-completion--current-prefix "")
-        (nucleo-completion--current-result '("fb")))
-    (cl-letf (((symbol-function 'nucleo-completion-candidates)
+        (nucleo-completion--saved-result nil)
+        (table '("fb" "bar" "foo-baz" "unmatched")))
+    (nucleo-completion--record-current-result
+     "" "fb" '("fb") (nucleo-completion-tests--context table))
+    (cl-letf (((symbol-function 'nucleo-completion--module-ready-p) (lambda () t))
+              ((symbol-function 'nucleo-completion-scan)
                (lambda (&rest _)
                  (throw 'nucleo-completion-interrupted t))))
       (should
        (catch 'nucleo-completion-interrupted
          (nucleo-completion--all-completions-1
-          "fb" '("fb" "bar" "foo-baz" "unmatched") nil nil)
-         nil))
-      (should (equal nucleo-completion--current-result '("fb"))))))
+          "fb" table nil nil)
+         nil)))
+    (let ((unread-command-events (list ?x)))
+      (should (equal (nucleo-completion-all-completions "fb" table)
+                     '("fb"))))))
 
 (ert-deftest nucleo-completion-interrupt-same-pattern-keeps-base-size-test ()
   (let ((table (lambda (_string _pred action)
@@ -27,6 +32,22 @@
         (dotimes (_ 2)
           (should (equal (nucleo-completion-all-completions "fo" table)
                          '("foo" "fob" . 0))))))))
+
+(ert-deftest nucleo-completion-interrupt-matcher-switch-test ()
+  "A literal caret in the Lisp fallback becomes a prefix anchor in Rust."
+  (let ((table '("^foox" "foobar"))
+        (nucleo-completion-languages nil)
+        (nucleo-completion-regexp-functions nil)
+        (nucleo-completion--saved-result nil))
+    (cl-letf (((symbol-function 'nucleo-completion--module-ready-p)
+               (lambda () nil)))
+      (should (equal (nucleo-completion-all-completions "^foo" table)
+                     '("^foox"))))
+    (cl-letf (((symbol-function 'nucleo-completion--module-ready-p)
+               (lambda () t))
+              ((symbol-function 'input-pending-p) (lambda (&rest _) t)))
+      (should-not (nucleo-completion-all-completions "^foo" table))
+      (should-not (nucleo-completion-try-completion "^foo" table nil 4)))))
 
 (ert-deftest nucleo-completion-interrupt-native-patterns-test ()
   (skip-unless (nucleo-completion--module-ready-p))
@@ -69,55 +90,53 @@
 (ert-deftest nucleo-completion-module-interrupt-reuses-last-result-test ()
   (let* ((completion-ignore-case nil)
          (table '("foo" "bar" "fob"))
-         (nucleo-completion--current-prefix "")
-         (nucleo-completion--current-pattern "f")
-         (nucleo-completion--current-context
-          (nucleo-completion-tests--context table))
-         (nucleo-completion--current-result '("foo" "fb")))
+         (nucleo-completion--saved-result nil))
     (cl-letf (((symbol-function 'nucleo-completion--module-ready-p)
                (lambda () t))
-              ((symbol-function 'nucleo-completion-candidates)
+              ((symbol-function 'nucleo-completion-scan)
                (lambda (&rest _)
                  (list nucleo-completion--interrupted-sentinel nil nil))))
+      (nucleo-completion--record-current-result
+       "" "f" '("foo" "fb") (nucleo-completion-tests--context table))
       (should (equal (nucleo-completion-all-completions
                       "fo" table nil nil)
                      '("foo")))
-      (should (equal nucleo-completion--current-result '("foo" "fb"))))))
+      (should (equal (nucleo-completion-all-completions "f" table)
+                     '("foo" "fb"))))))
 
 (ert-deftest nucleo-completion-module-interrupt-skips-shorter-pattern-reuse-test ()
   (let* ((completion-ignore-case nil)
          (table '("foo" "fob" "bar"))
-         (nucleo-completion--current-prefix "")
-         (nucleo-completion--current-pattern "foo")
-         (nucleo-completion--current-context
-          (nucleo-completion-tests--context table))
-         (nucleo-completion--current-result '("foo")))
+         (nucleo-completion--saved-result nil))
     (cl-letf (((symbol-function 'nucleo-completion--module-ready-p)
                (lambda () t))
-              ((symbol-function 'nucleo-completion-candidates)
+              ((symbol-function 'nucleo-completion-scan)
                (lambda (&rest _)
                  (list nucleo-completion--interrupted-sentinel nil nil))))
+      (nucleo-completion--record-current-result
+       "" "foo" '("foo") (nucleo-completion-tests--context table))
       (should-not (nucleo-completion-all-completions
                    "fo" table nil nil))
-      (should (equal nucleo-completion--current-result '("foo"))))))
+      (should (equal (nucleo-completion-all-completions "foo" table)
+                     '("foo"))))))
 
 (ert-deftest nucleo-completion-current-pattern-refinement-skips-regexp-functions-test ()
   (let ((completion-ignore-case nil)
         (nucleo-completion-regexp-functions (list #'identity))
-        (nucleo-completion--current-pattern "f"))
-    (should (nucleo-completion--current-pattern-refinement-p "f"))
-    (should-not (nucleo-completion--current-pattern-refinement-p "fo"))))
+        (table '("foo"))
+        (unread-command-events (list ?x)))
+    (nucleo-completion--record-current-result
+     "" "f" table (nucleo-completion-tests--context table))
+    (should (equal (nucleo-completion-all-completions "f" table) table))
+    (should-not (nucleo-completion-all-completions "fo" table))))
 
 (ert-deftest nucleo-completion-all-completions-while-no-input-reuses-last-result-test ()
   (let* ((completion-ignore-case nil)
          (table '("foo" "bar"))
-         (nucleo-completion--current-prefix "")
-         (nucleo-completion--current-pattern "f")
-         (nucleo-completion--current-base-size nil)
-         (nucleo-completion--current-context
-          (nucleo-completion-tests--context table))
-         (nucleo-completion--current-result '("foo"))
+         (nucleo-completion--saved-result nil)
          (unread-command-events (list ?x)))
+    (nucleo-completion--record-current-result
+     "" "f" '("foo") (nucleo-completion-tests--context table))
     (should (equal (nucleo-completion-all-completions
                     "fo" table nil nil)
                    '("foo")))))
@@ -129,13 +148,10 @@
          (query (concat run "b"))
          (match (concat run "-b"))
          (table (list run match))
-         (nucleo-completion--current-prefix "")
-         (nucleo-completion--current-pattern run)
-         (nucleo-completion--current-base-size nil)
-         (nucleo-completion--current-context
-          (nucleo-completion-tests--context table))
-         (nucleo-completion--current-result table)
+         (nucleo-completion--saved-result nil)
          (unread-command-events (list ?x)))
+    (nucleo-completion--record-current-result
+     "" run table (nucleo-completion-tests--context table))
     (should (equal (nucleo-completion-all-completions query table)
                    (list match)))
     (should (equal (nucleo-completion-try-completion query table nil (length query))
@@ -145,13 +161,10 @@
   (dolist (ignore-case '(nil t))
     (let* ((completion-ignore-case ignore-case)
            (table '("z-A.a" "z-a-a" "za" "aaz" "aa"))
-           (nucleo-completion--current-prefix "")
-           (nucleo-completion--current-pattern "a")
-           (nucleo-completion--current-base-size nil)
-           (nucleo-completion--current-context
-            (nucleo-completion-tests--context table))
-           (nucleo-completion--current-result table)
+           (nucleo-completion--saved-result nil)
            (unread-command-events (list ?x)))
+      (nucleo-completion--record-current-result
+       "" "a" table (nucleo-completion-tests--context table))
       (should (equal (nucleo-completion-all-completions "aa z" table)
                      (if ignore-case '("z-A.a" "z-a-a" "aaz")
                        '("z-a-a" "aaz")))))))
@@ -239,13 +252,10 @@
   (let* ((completion-ignore-case nil)
          (old-table '("foo"))
          (new-table '("bar"))
-         (nucleo-completion--current-prefix "")
-         (nucleo-completion--current-pattern "f")
-         (nucleo-completion--current-base-size nil)
-         (nucleo-completion--current-context
-          (nucleo-completion-tests--context old-table))
-         (nucleo-completion--current-result '("foo"))
+         (nucleo-completion--saved-result nil)
          (unread-command-events (list ?x)))
+    (nucleo-completion--record-current-result
+     "" "f" '("foo") (nucleo-completion-tests--context old-table))
     (should-not (nucleo-completion-all-completions
                  "fo" new-table nil nil))))
 
@@ -253,22 +263,16 @@
   (let* ((completion-ignore-case nil)
          (table '("foo"))
          (completion-regexp-list '("bar"))
-         (nucleo-completion--current-prefix "")
-         (nucleo-completion--current-pattern "f")
-         (nucleo-completion--current-base-size nil)
-         (nucleo-completion--current-context
-          (nucleo-completion-tests--context table nil nil))
-         (nucleo-completion--current-result '("foo"))
+         (nucleo-completion--saved-result nil)
          (unread-command-events (list ?x)))
+    (nucleo-completion--record-current-result
+     "" "f" '("foo") (nucleo-completion-tests--context table nil nil))
     (should-not (nucleo-completion-all-completions
                  "fo" table nil nil))))
 
 (ert-deftest nucleo-completion-all-completions-interrupt-skips-prefix-mismatch-test ()
   (let ((completion-ignore-case nil)
-        (nucleo-completion--current-prefix "old/")
-        (nucleo-completion--current-pattern "fo")
-        (nucleo-completion--current-base-size nil)
-        (nucleo-completion--current-result '("stale"))
+        (nucleo-completion--saved-result nil)
         (unread-command-events (list ?x)))
     (cl-labels ((table (_string _pred action)
                   (cond
@@ -277,26 +281,37 @@
                    ((eq action t) '("foo"))
                    ((eq action 'metadata) nil)
                    ((eq action nil) nil))))
+      (nucleo-completion--record-current-result
+       "old/" "fo" '("foo") (nucleo-completion-tests--context #'table))
       (should-not (nucleo-completion-all-completions
-                   "new/fo" #'table nil (length "new/fo"))))))
+                   "new/fo" #'table nil (length "new/fo")))
+      (should (equal (nucleo-completion-all-completions "old/fo" #'table)
+                     '("foo" . 4)))
+      ;; Once filtering starts in the new field, the old result expires.
+      (let ((unread-command-events nil))
+        (cl-letf (((symbol-function 'nucleo-completion--module-ready-p)
+                   (lambda () t))
+                  ((symbol-function 'nucleo-completion-scan)
+                   (lambda (&rest _)
+                     (list nucleo-completion--interrupted-sentinel nil nil))))
+          (should-not (nucleo-completion-all-completions "new/fo" #'table))))
+      (should-not (nucleo-completion-all-completions "old/fo" #'table)))))
 
 (ert-deftest nucleo-completion-all-completions-module-interrupt-filters-last-result-test ()
   (let* ((completion-ignore-case nil)
          (table '("zoo" "bar"))
-         (nucleo-completion--current-prefix "")
-         (nucleo-completion--current-pattern "z")
-         (nucleo-completion--current-base-size nil)
-         (nucleo-completion--current-context
-          (nucleo-completion-tests--context table))
-         (nucleo-completion--current-result '("zoo")))
+         (nucleo-completion--saved-result nil))
     (cl-letf (((symbol-function 'nucleo-completion--module-ready-p)
                (lambda () t))
-              ((symbol-function 'nucleo-completion-candidates)
+              ((symbol-function 'nucleo-completion-scan)
                (lambda (&rest _)
                  (list nucleo-completion--interrupted-sentinel nil nil))))
+      (nucleo-completion--record-current-result
+       "" "z" '("zoo") (nucleo-completion-tests--context table))
       (should-not (nucleo-completion-all-completions
                    "zz" table nil nil))
-      (should (equal nucleo-completion--current-result '("zoo"))))))
+      (should (equal (nucleo-completion-all-completions "z" table)
+                     '("zoo"))))))
 
 (ert-deftest nucleo-completion-all-completions-interrupt-preserves-ranked-order-test ()
   (let* ((completion-ignore-case nil)
@@ -304,17 +319,14 @@
          (nucleo-completion-sort-ties-by-history nil)
          (nucleo-completion-sort-ties-alphabetically nil)
          (table '("fb" "foobar"))
-         (nucleo-completion--current-prefix "")
-         (nucleo-completion--current-pattern "f")
-         (nucleo-completion--current-base-size nil)
-         (nucleo-completion--current-context
-          (nucleo-completion-tests--context table))
-         (nucleo-completion--current-result '("foobar" "fb")))
+         (nucleo-completion--saved-result nil))
     (cl-letf (((symbol-function 'nucleo-completion--module-ready-p)
                (lambda () t))
-              ((symbol-function 'nucleo-completion-candidates)
+              ((symbol-function 'nucleo-completion-scan)
                (lambda (&rest _)
                  (list nucleo-completion--interrupted-sentinel nil nil))))
+      (nucleo-completion--record-current-result
+       "" "f" '("foobar" "fb") (nucleo-completion-tests--context table))
       (should (equal (nucleo-completion-all-completions
                       "fb" table nil nil)
                      '("foobar" "fb"))))))
@@ -322,50 +334,43 @@
 (ert-deftest nucleo-completion-try-module-interrupt-reuses-last-result-test ()
   (let* ((completion-ignore-case nil)
          (table '("foo bar" "bar foo"))
-         (nucleo-completion--current-prefix "")
-         (nucleo-completion--current-pattern "fo b")
-         (nucleo-completion--current-base-size nil)
-         (nucleo-completion--current-context
-          (nucleo-completion-tests--context table))
-         (nucleo-completion--current-result '("foo bar")))
+         (nucleo-completion--saved-result nil))
     (cl-letf (((symbol-function 'nucleo-completion--module-ready-p)
                (lambda () t))
-              ((symbol-function 'nucleo-completion-candidates)
+              ((symbol-function 'nucleo-completion-scan)
                (lambda (&rest _)
                  (list nucleo-completion--interrupted-sentinel nil nil))))
+      (nucleo-completion--record-current-result
+       "" "fo b" '("foo bar") (nucleo-completion-tests--context table))
       (should (equal (nucleo-completion-try-completion
                       "fo ba" table nil nil)
                      '("foo bar" . 7)))
-      (should (equal nucleo-completion--current-result '("foo bar"))))))
+      (should (equal (nucleo-completion-all-completions "fo b" table)
+                     '("foo bar"))))))
 
 (ert-deftest nucleo-completion-try-interrupt-skips-shorter-pattern-reuse-test ()
   (let* ((completion-ignore-case nil)
          (table '("foo bar" "fob bang" "bar"))
-         (nucleo-completion--current-prefix "")
-         (nucleo-completion--current-pattern "foo bar")
-         (nucleo-completion--current-base-size nil)
-         (nucleo-completion--current-context
-          (nucleo-completion-tests--context table))
-         (nucleo-completion--current-result '("foo bar")))
+         (nucleo-completion--saved-result nil))
     (cl-letf (((symbol-function 'nucleo-completion--module-ready-p)
                (lambda () t))
-              ((symbol-function 'nucleo-completion-candidates)
+              ((symbol-function 'nucleo-completion-scan)
                (lambda (&rest _)
                  (list nucleo-completion--interrupted-sentinel nil nil))))
+      (nucleo-completion--record-current-result
+       "" "foo bar" '("foo bar") (nucleo-completion-tests--context table))
       (should-not (nucleo-completion-try-completion
                    "fo ba" table nil nil))
-      (should (equal nucleo-completion--current-result '("foo bar"))))))
+      (should (equal (nucleo-completion-all-completions "foo bar" table)
+                     '("foo bar"))))))
 
 (ert-deftest nucleo-completion-try-while-no-input-reuses-last-result-test ()
   (let* ((completion-ignore-case nil)
          (table '("foo" "bar"))
-         (nucleo-completion--current-prefix "")
-         (nucleo-completion--current-pattern "f")
-         (nucleo-completion--current-base-size nil)
-         (nucleo-completion--current-context
-          (nucleo-completion-tests--context table))
-         (nucleo-completion--current-result '("foo"))
+         (nucleo-completion--saved-result nil)
          (unread-command-events (list ?x)))
+    (nucleo-completion--record-current-result
+     "" "f" '("foo") (nucleo-completion-tests--context table))
     (should (equal (nucleo-completion-try-completion
                     "fo" table nil nil)
                    '("foo" . 3)))))
@@ -482,33 +487,28 @@
   (let* ((completion-ignore-case nil)
          (old-table '("foo"))
          (new-table '("bar"))
-         (nucleo-completion--current-prefix "")
-         (nucleo-completion--current-pattern "f")
-         (nucleo-completion--current-base-size nil)
-         (nucleo-completion--current-context
-          (nucleo-completion-tests--context old-table))
-         (nucleo-completion--current-result '("foo"))
+         (nucleo-completion--saved-result nil)
          (unread-command-events (list ?x)))
+    (nucleo-completion--record-current-result
+     "" "f" '("foo") (nucleo-completion-tests--context old-table))
     (should-not (nucleo-completion-try-completion
                  "fo" new-table nil nil))))
 
 (ert-deftest nucleo-completion-try-module-interrupt-filters-last-result-test ()
   (let* ((completion-ignore-case nil)
          (table '("zoo" "bar"))
-         (nucleo-completion--current-prefix "")
-         (nucleo-completion--current-pattern "z")
-         (nucleo-completion--current-base-size nil)
-         (nucleo-completion--current-context
-          (nucleo-completion-tests--context table))
-         (nucleo-completion--current-result '("zoo")))
+         (nucleo-completion--saved-result nil))
     (cl-letf (((symbol-function 'nucleo-completion--module-ready-p)
                (lambda () t))
-              ((symbol-function 'nucleo-completion-candidates)
+              ((symbol-function 'nucleo-completion-scan)
                (lambda (&rest _)
                  (list nucleo-completion--interrupted-sentinel nil nil))))
+      (nucleo-completion--record-current-result
+       "" "z" '("zoo") (nucleo-completion-tests--context table))
       (should-not (nucleo-completion-try-completion
                    "zz" table nil nil))
-      (should (equal nucleo-completion--current-result '("zoo"))))))
+      (should (equal (nucleo-completion-all-completions "z" table)
+                     '("zoo"))))))
 
 (ert-deftest nucleo-completion-try-interrupt-preserves-ranked-order-test ()
   (let* ((completion-ignore-case nil)
@@ -516,15 +516,12 @@
          (nucleo-completion-sort-ties-by-history nil)
          (nucleo-completion-sort-ties-alphabetically nil)
          (table '("fb" "foobar"))
-         (nucleo-completion--current-prefix "")
-         (nucleo-completion--current-pattern "f")
-         (nucleo-completion--current-base-size nil)
-         (nucleo-completion--current-context
-          (nucleo-completion-tests--context table))
-         (nucleo-completion--current-result '("foobar" "fb"))
+         (nucleo-completion--saved-result nil)
          seen-candidates)
+    (nucleo-completion--record-current-result
+     "" "f" '("foobar" "fb") (nucleo-completion-tests--context table))
     (cl-letf (((symbol-function 'nucleo-completion--try-result)
-               (lambda (_string _point _prefix _pattern _suffix candidates)
+               (lambda (_string _point _prefix _pattern _suffix candidates _table _pred)
                  (setq seen-candidates candidates)
                  t)))
       (should (eq (nucleo-completion--try-completion-interrupted-result
@@ -539,21 +536,20 @@
         (nucleo-completion-max-highlighted-completions 10))
     (cl-letf (((symbol-function 'nucleo-completion--module-ready-p)
                (lambda () t))
-              ((symbol-function 'nucleo-completion-candidates)
+              ((symbol-function 'nucleo-completion-scan)
                (lambda (_needle _candidates _ignore-case _by-length
                                 _alphabetically _limit
-                                &optional return-all-scores)
+                                return-all-scores &rest _options)
                  (nucleo-completion-tests--bundle
                   '(("foo" 100 (0 1)) ("fob" 90 (0 1)))
                   return-all-scores))))
-      (let ((all (nucleo-completion-all-completions
-                  "fo" '("foo" "fob" "bar") nil nil)))
+      (let* ((all (nucleo-completion-all-completions
+                   "fo" '("foo" "fob" "bar") nil nil))
+             (saved (nucleo-completion--result-candidates
+                     nucleo-completion--saved-result)))
         (should (get-text-property 0 'face (car all)))
-        (should (equal nucleo-completion--current-pattern "fo"))
-        (should (equal nucleo-completion--current-result
-                       '("foo" "fob")))
-        (should-not (get-text-property
-                     0 'face (car nucleo-completion--current-result)))))))
+        (should (equal saved '("foo" "fob")))
+        (should-not (get-text-property 0 'face (car saved)))))))
 
 (ert-deftest nucleo-completion-interrupted-result-is-buffer-local-test ()
   "Reuse a completed search only in the buffer that produced it."
@@ -574,112 +570,71 @@
   (let ((completion-lazy-hilit t)
         (completion-lazy-hilit-fn (lambda (_candidate) "stale"))
         (nucleo-completion--filtering-p t)
-        (nucleo-completion--current-pattern "stale")
-        (nucleo-completion--current-context 'stale)
-        (nucleo-completion--current-result '("stale")))
+        (nucleo-completion--saved-result nil))
+    (nucleo-completion--record-current-result
+     "" "stale" '("stale") (nucleo-completion-tests--context '("stale")))
     (should (equal (nucleo-completion-all-completions
                     "" '("foo" "bar") nil 0)
                    '("foo" "bar")))
     (should-not nucleo-completion--filtering-p)
-    (should-not nucleo-completion--current-pattern)
-    (should-not nucleo-completion--current-context)
-    (should-not nucleo-completion--current-result)
+    (should-not nucleo-completion--saved-result)
     (should-not completion-lazy-hilit-fn)))
 
 (ert-deftest nucleo-completion-empty-input-clears-state-before-table-test ()
   (let ((completion-lazy-hilit t)
         (completion-lazy-hilit-fn (lambda (_candidate) "stale"))
         (nucleo-completion--filtering-p t)
-        (nucleo-completion--current-pattern "stale")
-        (nucleo-completion--current-context 'stale)
-        (nucleo-completion--current-result '("stale")))
+        (nucleo-completion--saved-result nil))
+    (nucleo-completion--record-current-result
+     "" "stale" '("stale") (nucleo-completion-tests--context '("stale")))
     (cl-labels ((table (_string _pred action)
                   (when (eq action t)
                     (should-not nucleo-completion--filtering-p)
-                    (should-not nucleo-completion--current-pattern)
-                    (should-not nucleo-completion--current-context)
-                    (should-not nucleo-completion--current-result)
+                    (should-not nucleo-completion--saved-result)
                     (should-not completion-lazy-hilit-fn)
                     '("foo"))))
       (should (equal (nucleo-completion-all-completions "" #'table nil 0)
                      '("foo"))))))
 
-(ert-deftest nucleo-completion-empty-input-skips-pass-cache-test ()
-  (let ((nucleo-completion-regexp-functions nil)
-        (make-hash-table-calls 0)
-        (original-make-hash-table (symbol-function 'make-hash-table)))
-    (cl-letf (((symbol-function 'make-hash-table)
-               (lambda (&rest args)
-                 (setq make-hash-table-calls (1+ make-hash-table-calls))
-                 (apply original-make-hash-table args))))
-      (should (equal (nucleo-completion-all-completions
-                      "" '("foo" "bar") nil 0)
-                     '("foo" "bar")))
-      (should (= make-hash-table-calls 0)))))
-
 (ert-deftest nucleo-completion-try-empty-input-clears-state-test ()
   (let ((completion-lazy-hilit-fn (lambda (_candidate) "stale"))
         (nucleo-completion--filtering-p t)
-        (nucleo-completion--current-pattern "stale")
-        (nucleo-completion--current-context 'stale)
-        (nucleo-completion--current-result '("stale")))
+        (nucleo-completion--saved-result nil))
+    (nucleo-completion--record-current-result
+     "" "stale" '("stale") (nucleo-completion-tests--context '("stale")))
     (should (equal (nucleo-completion-try-completion
                     "" '("foo" "bar") nil 0)
                    '("" . 0)))
     (should-not nucleo-completion--filtering-p)
-    (should-not nucleo-completion--current-pattern)
-    (should-not nucleo-completion--current-context)
-    (should-not nucleo-completion--current-result)
+    (should-not nucleo-completion--saved-result)
     (should-not completion-lazy-hilit-fn)))
-
-(ert-deftest nucleo-completion-try-empty-input-skips-pass-cache-test ()
-  (let ((nucleo-completion-regexp-functions nil)
-        (make-hash-table-calls 0)
-        (original-make-hash-table (symbol-function 'make-hash-table)))
-    (cl-letf (((symbol-function 'make-hash-table)
-               (lambda (&rest args)
-                 (setq make-hash-table-calls (1+ make-hash-table-calls))
-                 (apply original-make-hash-table args))))
-      (should (equal (nucleo-completion-try-completion
-                      "" '("foo" "bar") nil 0)
-                     '("" . 0)))
-      (should (= make-hash-table-calls 0)))))
 
 (ert-deftest nucleo-completion-try-flex-success-clears-reusable-state-test ()
   (let ((completion-lazy-hilit-fn (lambda (_candidate) "stale"))
         (nucleo-completion--filtering-p t)
-        (nucleo-completion--current-prefix "old")
-        (nucleo-completion--current-pattern "stale")
-        (nucleo-completion--current-base-size 0)
-        (nucleo-completion--current-context 'stale)
-        (nucleo-completion--current-result '("stale")))
+        (nucleo-completion--saved-result nil))
+    (nucleo-completion--record-current-result
+     "old" "stale" '("stale") (nucleo-completion-tests--context '("stale")) 0)
     (cl-letf (((symbol-function 'nucleo-completion--module-ready-p)
                (lambda () nil)))
       (should (equal (nucleo-completion-try-completion
                       "fo" '("foo" "fob" "bar") nil 2)
                      '("fo" . 2))))
     (should nucleo-completion--filtering-p)
-    (should (equal nucleo-completion--current-prefix ""))
-    (should-not nucleo-completion--current-pattern)
-    (should-not nucleo-completion--current-base-size)
-    (should-not nucleo-completion--current-context)
-    (should-not nucleo-completion--current-result)
+    (should-not nucleo-completion--saved-result)
     (should-not completion-lazy-hilit-fn)))
 
 (ert-deftest nucleo-completion-interrupt-preserves-base-size-test ()
   (let* ((completion-ignore-case nil)
          (table '("foo" "fob"))
-         (nucleo-completion--current-prefix "")
-         (nucleo-completion--current-pattern "f")
-         (nucleo-completion--current-base-size 0)
-         (nucleo-completion--current-context
-          (nucleo-completion-tests--context table))
-         (nucleo-completion--current-result '("foo")))
+         (nucleo-completion--saved-result nil))
     (cl-letf (((symbol-function 'nucleo-completion--module-ready-p)
                (lambda () t))
-              ((symbol-function 'nucleo-completion-candidates)
+              ((symbol-function 'nucleo-completion-scan)
                (lambda (&rest _)
                  (list nucleo-completion--interrupted-sentinel nil nil))))
+      (nucleo-completion--record-current-result
+       "" "f" '("foo") (nucleo-completion-tests--context table) 0)
       (pcase-let ((`(,candidates . ,base-size)
                    (nucleo-completion--split-base-size
                     (nucleo-completion-all-completions
@@ -689,9 +644,7 @@
 
 (ert-deftest nucleo-completion-try-completion-records-base-size-test ()
   (let ((completion-ignore-case nil)
-        (nucleo-completion--current-prefix "")
-        (nucleo-completion--current-base-size nil)
-        (nucleo-completion--current-result nil))
+        (nucleo-completion--saved-result nil))
     (cl-labels ((table (_string _pred action)
                   (cond
                    ((eq action t) '("foo bar" "foo baz" . 0))
@@ -699,35 +652,14 @@
                    ((eq action nil) nil))))
       (cl-letf (((symbol-function 'nucleo-completion--module-ready-p)
                  (lambda () nil)))
-        (should (nucleo-completion-try-completion "fo ba" #'table nil 5)))
-      (cl-letf (((symbol-function 'nucleo-completion--module-ready-p)
-                 (lambda () t))
-                ((symbol-function 'nucleo-completion-candidates)
-                 (lambda (&rest _)
-                   (list nucleo-completion--interrupted-sentinel nil nil))))
-        (pcase-let ((`(,candidates . ,base-size)
-                     (nucleo-completion--split-base-size
-                      (nucleo-completion-all-completions
-                       "fo ba" #'table nil 5))))
-          (should (equal candidates '("foo bar" "foo baz")))
-          (should (= base-size 0)))))))
-
-(ert-deftest nucleo-completion-flex-nospace-skips-pass-cache-test ()
-  (let ((completion-flex-nospace t)
-        (completion-ignore-case nil)
-        (nucleo-completion-regexp-functions nil)
-        (table '("foo/bar" "bar/foo" "foobar"))
-        (make-hash-table-calls 0)
-        (original-make-hash-table (symbol-function 'make-hash-table)))
-    (cl-letf (((symbol-function 'make-hash-table)
-               (lambda (&rest args)
-                 (setq make-hash-table-calls (1+ make-hash-table-calls))
-                 (apply original-make-hash-table args))))
-      (should-not (nucleo-completion-all-completions
-                   "foo bar" table nil 7))
-      (should-not (nucleo-completion-try-completion
-                   "foo bar" table nil 7))
-      (should (= make-hash-table-calls 0)))))
+        (should (nucleo-completion-try-completion "fo ba" #'table nil 5))
+        (let ((unread-command-events (list ?x)))
+          (pcase-let ((`(,candidates . ,base-size)
+                       (nucleo-completion--split-base-size
+                        (nucleo-completion-all-completions
+                         "fo ba" #'table nil 5))))
+            (should (equal candidates '("foo bar" "foo baz")))
+            (should (= base-size 0))))))))
 
 (ert-deftest nucleo-completion-no-result-clears-state-test ()
   (let ((completion-ignore-case nil)
@@ -748,6 +680,8 @@
         (completion-lazy-hilit-fn (lambda (_candidate) "stale"))
         (nucleo-completion--filtering-p t))
     (should-not (nucleo-completion-all-completions
+                 "foo bar" '("foo/bar" "bar/foo") nil 7))
+    (should-not (nucleo-completion-try-completion
                  "foo bar" '("foo/bar" "bar/foo") nil 7))
     (should-not nucleo-completion--filtering-p)
     (should-not completion-lazy-hilit-fn)))
@@ -780,23 +714,28 @@
     (should-not (nucleo-completion--completion-context-matches-p
                  context table predicate regexps))))
 
+(ert-deftest nucleo-completion-context-reuse-checks-order-and-regexp-text-test ()
+  "Changing ranking or editing a regexp in place invalidates saved results."
+  (let* ((table '("foo" "food"))
+         (regexps (list (copy-sequence "foo")))
+         (nucleo-completion-sort-ties-by-length nil)
+         (context (nucleo-completion--completion-context table nil regexps)))
+    (let ((nucleo-completion-sort-ties-by-length t))
+      (should-not (nucleo-completion--completion-context-matches-p
+                   context table nil regexps)))
+    (aset (car regexps) 0 ?b)
+    (should-not (nucleo-completion--completion-context-matches-p
+                 context table nil regexps))))
+
 (ert-deftest nucleo-completion-language-cache-and-context-test ()
   (let ((nucleo-completion-languages '(japanese))
         (nucleo-completion-regexp-functions nil)
         (table '("日本"))
-        (available nil)
-        (original-fboundp (symbol-function 'fboundp)))
-    (cl-letf (((symbol-function 'nucleo-completion-migemo-regexp)
-               (lambda (_) "日本"))
-              ((symbol-function 'nucleo-completion-pinyin-regexp)
-               (lambda (_) "中国"))
-              ((symbol-function 'fboundp)
-               (lambda (function)
-                 (cond ((memq function '(nucleo-completion-language-matcher
-                                              nucleo-completion-migemo-matcher)) nil)
-                       ((eq function 'nucleo-completion-migemo-regexp) available)
-                       (t (funcall original-fboundp function))))))
-      (nucleo-completion--with-completion-pass-caches
+        (available nil))
+    (cl-letf (((symbol-function 'nucleo-completion--module-ready-p) (lambda () available))
+              ((symbol-function 'nucleo-completion--migemo-matcher) (lambda (_) "日本"))
+              ((symbol-function 'nucleo-completion--pinyin-matcher) (lambda (_) "中国")))
+      (let ((nucleo-completion--pass-cache (make-hash-table :test #'equal)))
         (let ((context (nucleo-completion-tests--context table)))
           (should-not (nucleo-completion--regexp-function-regexps "abc"))
           (setq available t)

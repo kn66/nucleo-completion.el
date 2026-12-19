@@ -1,4 +1,4 @@
-;;; native-postprocessing.el --- Compare native history and merging -*- lexical-binding: t -*-
+;;; native-postprocessing.el --- Measure history and merging -*- lexical-binding: t -*-
 
 ;; Run after `cargo build --release':
 ;; emacs -Q --batch -L . -l bench/native-postprocessing.el
@@ -6,14 +6,13 @@
 (setq load-prefer-newer t)
 (require 'benchmark)
 (require 'cl-lib)
-(require 'nucleo-completion)
+(require 'nucleo-completion-loader)
 
-;; Installed modules take precedence in normal use.  Benchmarks must compare
-;; the working tree's release binary, even when its version is unchanged.
-(module-load (expand-file-name
-              (nucleo-completion--rust-library-name)
-              (expand-file-name "../target/release"
-                                (file-name-directory load-file-name))))
+;; Select the development build before the package initializes the module.
+(setq nucleo-completion-module-file
+      (expand-file-name (nucleo-completion--rust-library-name)
+                        (expand-file-name "../target/release" (file-name-directory load-file-name))))
+(require 'nucleo-completion)
 
 (defvar nucleo-benchmark-iterations 5)
 (defvar nucleo-benchmark-rounds 3)
@@ -31,27 +30,8 @@
                              (_ "project-file"))
                            index)))
 
-(defun nucleo-benchmark--measure (candidates legacy)
-  "Time completion of CANDIDATES, using the older path when LEGACY."
-  (let ((native-function
-         (symbol-function 'nucleo-completion--native-completion-results)))
-    (cl-letf (((symbol-function 'nucleo-completion--native-completion-results)
-               (if legacy
-                   (lambda (&rest _) 'nucleo-completion-unsupported-regexp)
-                 native-function)))
-      (nucleo-completion-all-completions "kensaku" candidates)
-      (garbage-collect)
-      (let ((result
-             (benchmark-call
-              (lambda ()
-                (nucleo-completion-all-completions "kensaku" candidates))
-              nucleo-benchmark-iterations)))
-        (list (* 1000 (/ (car result) nucleo-benchmark-iterations))
-              (cadr result))))))
-
-(unless (and (nucleo-completion--module-ready-p)
-             (fboundp 'nucleo-completion-candidates-with-options))
-  (error "Build a release module with the native options API first"))
+(unless (nucleo-completion--module-ready-p)
+  (error "Build a matching release module first"))
 
 (let ((gc-cons-threshold (* 128 1024 1024))
       (completion-ignore-case nil)
@@ -74,23 +54,22 @@
                 (not (eq workload 'language)))
                (corfu-history (cl-loop for index below 100
                                        collect (nth (* index 10) candidates)))
-               legacy-times native-times (gc-count 0))
+               times (gc-count 0))
           (when (and nucleo-completion-sort-ties-by-history
                      (null (nucleo-completion--history-rank-table "")))
             (error "History workload requires active Corfu history"))
-          ;; Alternate measurement order to reduce systematic warmup bias.
-          (dotimes (round nucleo-benchmark-rounds)
-            (dolist (legacy (if (cl-evenp round) '(t nil) '(nil t)))
-              (pcase-let ((`(,elapsed ,collections)
-                            (nucleo-benchmark--measure candidates legacy)))
-                (if legacy (push elapsed legacy-times)
-                  (push elapsed native-times))
-                (cl-incf gc-count collections))))
+          (dotimes (_ nucleo-benchmark-rounds)
+            (nucleo-completion-all-completions "kensaku" candidates)
+            (garbage-collect)
+            (let ((result (benchmark-call
+                           (lambda () (nucleo-completion-all-completions "kensaku" candidates))
+                           nucleo-benchmark-iterations)))
+              (push (* 1000 (/ (car result) nucleo-benchmark-iterations)) times)
+              (cl-incf gc-count (cadr result))))
           (princ
-           (format "%d candidates; %s; legacy %.2f; native %.2f; %d GC\n"
+           (format "%d candidates; %s; %.2f ms; %d GC\n"
                    count workload
-                   (nth (/ nucleo-benchmark-rounds 2) (sort legacy-times #'<))
-                   (nth (/ nucleo-benchmark-rounds 2) (sort native-times #'<))
+                   (nth (/ nucleo-benchmark-rounds 2) (sort times #'<))
                    gc-count)))))))
 
 ;;; native-postprocessing.el ends here

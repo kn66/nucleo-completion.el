@@ -2,18 +2,18 @@
 
 ;; Run from the repository root after `cargo build --release':
 ;; emacs -Q --batch -L . -l bench/language-search.el
-;; The legacy mode disables only the new entry point in this batch process.
+;; Force Lisp merging by leaving the native regexp groups empty.
 
 (setq load-prefer-newer t)
 (require 'benchmark)
 (require 'cl-lib)
-(require 'nucleo-completion)
+(require 'nucleo-completion-loader)
 
-;; Normal loading prefers an installed release over the development build.
-(module-load (expand-file-name
-              (nucleo-completion--rust-library-name)
-              (expand-file-name "../target/release"
-                                (file-name-directory load-file-name))))
+;; Select the development build before the package initializes the module.
+(setq nucleo-completion-module-file
+      (expand-file-name (nucleo-completion--rust-library-name)
+                        (expand-file-name "../target/release" (file-name-directory load-file-name))))
+(require 'nucleo-completion)
 
 (defvar nucleo-benchmark-iterations 5)
 (defvar nucleo-benchmark-candidate-counts '(10000 100000))
@@ -46,9 +46,7 @@
 (let ((gc-cons-threshold (* 128 1024 1024))
       (completion-ignore-case nil)
       (completion-lazy-hilit nil)
-      (nucleo-completion-highlight-score-bands nil)
-      (native-function (and (fboundp 'nucleo-completion-candidates-with-regexp-groups)
-                            (symbol-function 'nucleo-completion-candidates-with-regexp-groups))))
+      (nucleo-completion-highlight-score-bands nil))
   (princ (format "Emacs %s; %d warm iterations; time per completion\n"
                  emacs-version nucleo-benchmark-iterations))
   (dolist (count nucleo-benchmark-candidate-counts)
@@ -56,21 +54,11 @@
       (dolist (query '("kensaku" "beijing"))
         (dolist (languages '(nil (japanese) (chinese)))
           (let ((nucleo-completion-languages languages))
-            (princ (format "%d candidates; %s; %S; legacy: " count query languages))
-            (unwind-protect
-                (progn
-                  ;; Exercise the original Lisp regexp scan, including when
-                  ;; the newer merged-result entry point is available.
-                  (cl-letf (((symbol-function 'nucleo-completion--native-completion-results)
-                             (lambda (&rest _)
-                               'nucleo-completion-unsupported-regexp)))
-                    (fmakunbound 'nucleo-completion-candidates-with-regexp-groups)
-                    (nucleo-benchmark--search query candidates)))
-              (when native-function
-                (fset 'nucleo-completion-candidates-with-regexp-groups native-function)))
-            (when native-function
-              (princ "; native: ")
+            (princ (format "%d candidates; %s; %S; Lisp: " count query languages))
+            (cl-letf (((symbol-function 'nucleo-completion--language-scan-groups) #'ignore))
               (nucleo-benchmark--search query candidates))
+            (princ "; native: ")
+            (nucleo-benchmark--search query candidates)
             (princ "\n")))))))
 
 ;;; language-search.el ends here

@@ -7,6 +7,11 @@ license is in LICENSES/nucleo-matcher-MPL-2.0 at the repository root.
 
 Local changes from upstream:
 
+- In src/pattern.rs ASCII and Unicode patterns share space unescaping.
+  Needles whose grapheme heads are all ASCII use the ASCII representation.
+- In src/chars.rs the unicode-segmentation feature uses unicode-normalization
+  0.1.24 (Unicode 16.0) to compose combining marks before matching the first
+  character of a grapheme. Hangul Jamo remain subject to the Korean matcher.
 - In src/exact.rs the Unicode substring search includes the last possible
   start position so that a terminal match also triggers exclusion.
 - In src/lib.rs the case-sensitive ASCII comparison uses the requested
@@ -14,7 +19,9 @@ Local changes from upstream:
 - src/chars/normalize.rs includes the generated src/chars/normalize_data.rs.
   Each lookup table uses its own mappings. At compile time Rust checks
   that it consumed all mappings and validates the Unicode scalar values.
-- In src/utf32_str.rs the return types of Utf32String::slice and
+- In src/utf32_str.rs Utf32Str::new keeps the grapheme buffer for non-ASCII
+  input even when every grapheme starts with an ASCII character.
+  The return types of Utf32String::slice and
   Utf32String::slice_u32 use the explicit lifetime placeholder '_.
 
 Maintaining normalization data

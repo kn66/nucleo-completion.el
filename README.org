@@ -79,7 +79,7 @@ module.  The package loads its dependencies automatically.
 | ~nucleo-completion-native.el~    | Call the Rust matcher and restore candidate strings  |
 | ~nucleo-completion-filter.el~    | Select a scan and filter candidates                  |
 | ~nucleo-completion-highlight.el~ | Highlight matching text                              |
-| ~nucleo-completion-state.el~     | Manage per-pass caches and reuse interrupted results |
+| ~nucleo-completion-state.el~     | Track completion state and reuse interrupted results |
 
 Emacs loads ~nucleo-completion-install.el~ and ~nucleo-completion-isearch.el~
 on demand.  If you use a local checkout without generated autoloads, load
@@ -121,6 +121,13 @@ or an accented word.  For example, ~^foo kensaku~ finds ~foo検索~ and
 ~kensaku cafe~ finds both ~検索café~ and ~kensakucafé~.  Escape an ASCII
 space with a backslash to keep it in the same term.  For example,
 ~kensaku foo\ bar~ matches ~検索foo bar~ and skips ~検索foo-bar~.
+The same escaping works in ~日\ 語~.  A backslash in ~C:\日本~ remains
+a path separator.
+
+The Rust matcher treats ~が~ and ~が~ (a kana followed by U+3099) alike
+and preserves the candidate's original spelling on insertion.  An accented
+query such as ~áb~ or ~áb~ requires the accent.  The plain query ~ab~
+can match either spelling.
 
 If ~completion-flex-nospace~ is non-nil, the style rejects queries
 containing whitespace before either matcher runs.
@@ -168,9 +175,8 @@ package at startup.
 #+end_src
 
 This first tries to load an already installed module for the package-matched
-release.  If no module is available, or only an older installed module could be
-loaded, it downloads and installs the prebuilt module for the current platform.
-Lisp calls install without asking;
+release.  If no compatible module is available, it downloads and installs
+the prebuilt module for the current platform.  Lisp calls install without asking.
 ~M-x nucleo-completion-ensure-module~ asks before downloading.
 
 By default, the installer uses the GitHub Release tag matching
@@ -185,12 +191,13 @@ To pin a release, set ~nucleo-completion-module-release-tag~ to a tag string
 before installing:
 
 #+begin_src emacs-lisp
-  (setq nucleo-completion-module-release-tag "v0.1.21")
+  (setq nucleo-completion-module-release-tag "v0.1.22")
 #+end_src
 
-When a module from an older installed release is loaded as a fallback, a warning
-is shown once for the Emacs session so you can install the package-matched
-module and restart.
+Among installed releases, Emacs searches only the configured directory.
+Other versions remain on disk.  Loading an older binary
+would prevent Emacs from using a fresh installation in the same process.
+Pinning a tag or selecting ~latest~ changes the download location only.
 
 The loaded module must report the same version as
 ~nucleo-completion-required-module-version~.  If an older or otherwise
@@ -285,7 +292,7 @@ automatically after every push to ~main~.  It builds modules named
 
 After validation and all four platform-specific load checks succeed, the
 workflow automatically publishes a GitHub Release named after the Cargo package
-version, for example ~v0.1.21~.  The release includes the four modules, their
+version, for example ~v0.1.22~.  The release includes the four modules, their
 checksums, and license notices.  The module installer downloads these published
 Release assets, so no manual release step is needed for a new package version.
 
@@ -317,51 +324,51 @@ distribution, consider adding a musl release asset.
 
 * Performance
 
-The Rust module reuses a matcher and computes sort keys only for enabled
-tie breakers.  Lisp wraps filtering in ~while-no-input~.  During synchronous
-module calls, candidate preparation and scoring poll for input every 256
-candidates so a newer keystroke can interrupt a large scan.
+Each query uses one Rust matcher for scoring and highlighting.  Rust
+computes sort keys only for enabled tie breakers.  Lisp wraps filtering
+in ~while-no-input~.  During synchronous module calls, candidate preparation
+and scoring poll for input every 256 candidates so a newer keystroke can
+interrupt a large scan.
 
 For 4,096 to 200,000 candidates with up to 8 MiB of string data, the module
-can reuse converted candidate text across queries.  Lisp records the longest
-string in bytes while making the snapshot, so Rust can reuse one copy buffer
-without first asking Emacs for the size of each string.  On the first scan,
-Rust converts each row and scores it immediately.  Lisp installs the new
-cache only after the scan returns a complete result.  Older cache-capable
-modules prepare the table in a separate pass.  Subsequent scans compare the complete
-ordered text with an independent snapshot, rescore the current query and
-return matches from the current table, preserving their text properties.
-Changing the contents or order requires rebuilding the snapshot.  The byte
-limit excludes object overhead and native character arrays.
+can reuse converted candidate text across queries.  Lisp copies the
+ordered candidate strings without their text properties.  Rust scores
+the first query as it copies those strings into a UTF-8 cache.  Lisp
+keeps the new cache only if the scan completes.
+
+On each repeat, Lisp compares the current strings with the saved copy.
+Editing or reordering the strings invalidates the cache.  Rust scores
+each new query and returns matches from the current table, so changes
+to text properties take effect immediately.  The byte limit excludes
+object overhead.  Each scan converts the cached text to graphemes as needed.
 
 Each minibuffer releases its snapshot on exit.  Other buffers share one
-snapshot.  Older modules without ~nucleo-completion-prepare-candidates~
-continue to convert candidates on every scan.  See ~bench/README.org~ for
-the cold and warm benchmark.
+snapshot.  See ~bench/README.org~ for the cold and warm benchmark.
 
 The module returns scores and match indices together, so highlighted characters
 track the same match that produced the score without one module call per
 candidate.
 
-With the native options API, Lisp normalizes only the history entries and
-passes their ranks to Rust.  History lookup happens during fuzzy scoring,
-avoiding a separate Lisp scan and a candidate-sized rank list.  Older modules
-and candidates requiring non-Unicode scrubbing retain the compatibility path.
+Since 0.1.22, ~nucleo-completion-scan~ handles fuzzy search, history and
+language groups together.  It replaces the four ~nucleo-completion-candidates~
+entry points and the two separate cache preparation functions.  Lisp computes
+history ranks in candidate order before removing non-Unicode markers.  This
+keeps candidates distinct even when they have identical text in Rust.
 
 For built-in language search over at least 4,096 candidates,
 the module also tests language regexps during that same candidate scan.  Only
-fuzzy misses need the extra regexp tests.  The native options API also records
+fuzzy misses need the extra regexp tests.  The scan also records
 whether those candidates contain non-ASCII text during scanning and constructs
 the merged result in Rust, preserving the existing priority and highlighting
 rules.  Repeated alternatives are evaluated once per candidate during the
-grouped native scan.  Older modules still merge the native scan's results in Lisp.
+grouped native scan.
 
-For mixed queries such as ~kensaku cafe~, modules with native pattern groups
-check each term against its Nucleo pattern and language alternatives in the
+For mixed queries such as ~kensaku cafe~, the module
+checks each term against its Nucleo pattern and language alternatives in the
 same candidate scan.  Longer terms are checked first on fuzzy misses, while
 the original query determines scores and highlight positions.  When all
 language alternatives are already compiled, this also works below 4,096
-candidates.  Older modules and unsupported groups use the per-term filter.
+candidates.  Unsupported groups use the per-term filter.
 See ~bench/README.org~ for the comparison command.
 
 Case-insensitive searches use the current Emacs case-equivalence table for
@@ -388,8 +395,7 @@ The benchmark uses mixed ASCII/Japanese/Chinese synthetic candidates and warms
 the language dictionaries before timing.  Timings depend on candidate content,
 query and hardware; ~bench/README.org~ records the local comparison.
 
-To compare native history lookup and result merging against the previous batch
-API in the same release binary, run:
+To measure history sorting and language matching separately and together, run
 
 #+begin_src sh
   emacs -Q --batch -L . -l bench/native-postprocessing.el
@@ -535,7 +541,7 @@ Hangul syllables and initials.  Highlighting uses the characters in the
 original candidate.  Separate readings can be combined with literal separators
 and suffixes: ~zhongguo_huiyi.txt~ finds ~中国_会议.txt~, and
 ~ㄱㅅ_ㅎㅇ.txt~ finds ~감사_회의.txt~, including decomposed Hangul spellings.
-The legacy Hangul regexp can match a syllable prefix
+The standalone Hangul regexp can match a syllable prefix
 when a decomposed spelling has a trailing jamo.  Direct completion checks
 the complete syllable.
 
@@ -556,13 +562,11 @@ language reading can contain up to 32 characters.  Japanese readings
 support ASCII letters, hyphens for long vowels, and apostrophes after ~n~.
 Pinyin readings support syllable separators, tones, and the colon in ~u:~.
 Unsupported readings fall back to ordinary fuzzy matching.  The three
-languages use direct native matching.  Older modules use the legacy
-regexp expanders, whose Chinese expansions are bounded.
+languages use direct native matching.
 
 Language data is initialized lazily on first use.  Without the Rust module,
 language expansion is unavailable, while fuzzy matching and user-configured
-Lisp expanders continue to work.  Native language availability is checked
-separately, so older modules that lack the functions are also safe to load.
+Lisp expanders continue to work.
 Rebuild the module and restart Emacs when upgrading an already loaded module.
 
 The bundled Japanese dictionaries include the original
@@ -636,7 +640,7 @@ loading the package.
 #+end_src
 
 Isearch expands readings for buffer text.  It uses literal matching if the
-module is missing, has an incompatible version, or lacks Isearch support.
+module is missing or has an incompatible version.
 For a source checkout, run
 ~cargo build --release~ and restart Emacs to load the updated module.
 
@@ -761,6 +765,28 @@ the performance work here.
 
 After rebuilding the module, restart graphical Emacs and check:
 
+- Press TAB on ~f~ with ~file🇪🇸~ and ~file🇪🇬~.  Check that completion
+  stops at ~file~.  With ~file👩‍💻1~ and ~file👩‍💻2~ it should include
+  the complete shared emoji.
+- Enable score bands and Japanese expansion.  Search for ~kensaku~ with
+  only ~検索~ and ~再検索~ as candidates.  Check that both use the high-score
+  face with lazy highlighting on and off.
+- With the Nucleo style alone, press TAB on ~foo~ with ~foo !bar1~ and
+  ~foo !bar2~.  Both candidates should remain visible.  Repeat with
+  ~fooば.txt~ and ~fooぱ.txt~ using separate voicing marks.
+- With lazy highlighting, search for ~か~ in ~がくか~ (the first kana
+  uses U+3099).  Only the last kana should be highlighted, including
+  after scrolling past the precomputed rows.
+- With language expansion disabled, check that ~^ab~ finds both ~áb~ and
+  ~áb~ (an ASCII ~a~ followed by U+0301).  Search for ~b~ in ~がb1~
+  (U+304B followed by U+3099) and ~👩‍💻b1~.  Only ~b~ should be highlighted.
+- Search for ~が~ and ~が~ against both spellings and ~か~.  Check that
+  only the two voiced candidates appear and retain their original spelling.
+- With a frontend that appends non-Unicode markers, search for ~foo$~.
+  Scroll past the highlight limit and check that ~foo~ stays highlighted.
+- With lazy highlighting and ~nucleo-completion-max-highlighted-completions~
+  set to 1, check that ~^foo~ highlights ~foo~ in both ~foobar1~ and
+  ~foobar2~.  Repeat with ~cafe~ and check for ~café~ in ~café1~ and ~café2~.
 - In Vertico and Corfu, enter ~kensaku~ against candidates containing ~検索~,
   ~kensaku~ and unrelated text.  Check that the Japanese result is visible and
   the matching characters are highlighted, including lazy highlighting.

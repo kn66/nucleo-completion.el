@@ -47,9 +47,8 @@ impl<'a> Utf32Str<'a> {
         } else {
             buf.clear();
             buf.extend(crate::chars::graphemes(str));
-            if buf.iter().all(|c| c.is_ascii()) {
-                return Utf32Str::Ascii(str.as_bytes());
-            }
+            // ASCII grapheme heads can still have non-ASCII combining marks
+            // in the original bytes. Only the input check above permits Ascii.
             Utf32Str::Unicode(&*buf)
         }
     }

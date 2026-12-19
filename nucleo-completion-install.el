@@ -143,8 +143,7 @@ stored in a new file so a loaded Windows DLL is never overwritten."
   (require 'nucleo-completion)
   (unless (nucleo-completion--dynamic-modules-supported-p)
     (user-error "This Emacs was built without dynamic module support"))
-  (let* ((module-loaded (or (featurep 'nucleo-completion-module)
-                            (nucleo-completion--module-ready-p)))
+  (let* ((module-loaded (featurep 'nucleo-completion-module))
          (triple (or (nucleo-completion--module-install-triple)
                      (user-error
                       "No prebuilt module is published for %s"
@@ -211,11 +210,9 @@ stored in a new file so a loaded Windows DLL is never overwritten."
 ;;;###autoload
 (defun nucleo-completion-ensure-module (&optional force no-confirm)
   "Ensure the Rust dynamic module is installed and loaded.
-If the module API is already available from the configured release,
-do nothing.  Otherwise, try loading a module from the normal
-search paths.  If that still does not make the module API
-available, or only an older installed release could be loaded,
-download and install a prebuilt module for the current platform.
+If a matching module is already loaded, do nothing.  Otherwise,
+try the normal search paths before downloading a prebuilt module.
+If an incompatible module is resident, restart Emacs after installation.
 
 When called interactively, ask before downloading or replacing a
 module.  With prefix argument FORCE, replace an existing installed
@@ -231,9 +228,7 @@ Return non-nil when the module API is available after the attempt."
       (unless (nucleo-completion--dynamic-modules-supported-p)
         (user-error "This Emacs was built without dynamic module support"))
       (nucleo-completion--load-module))
-    (when (or (not (nucleo-completion--module-ready-p))
-              force
-              (nucleo-completion--loaded-installed-module-stale-p))
+    (when (or force (not (nucleo-completion--module-ready-p)))
       (let* ((destination (nucleo-completion--current-installed-module-file))
              (skip-confirm (or no-confirm (not interactive)))
              (replace-existing

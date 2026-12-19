@@ -15,8 +15,8 @@
                  nucleo-completion-required-module-version)
   (error "loaded module version mismatch"))
 
-(unless (equal (car (nucleo-completion-candidates
-                     "fb" (list "fb" "foo-baz" "bar") nil nil nil 0 nil))
+(unless (equal (car (nucleo-completion-scan
+                     "fb" (list "fb" "foo-baz" "bar") nil nil nil 0 nil nil nil nil nil))
                (list "fb" "foo-baz"))
   (error "loaded module did not score candidates"))
 
@@ -40,9 +40,9 @@
     (unless (and matcher (nucleo-completion-language-match matcher (cadr case) 0 nil))
       (error "loaded module Japanese direct matching failed: %S" case))))
 
-(unless (equal (nth 3 (nucleo-completion-candidates-with-regexp-groups
-                       "nihon" (list "日本") nil nil nil nil 0 nil
-                       (list (list "日本"))))
+(unless (equal (car (nucleo-completion-scan
+                     "nihon" (list "日本") nil nil nil 0 nil nil
+                     (list (list "日本")) 'before nil))
                (list "日本"))
   (error "loaded module combined language scan failed"))
 

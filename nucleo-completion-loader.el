@@ -46,7 +46,7 @@ Load failures are always saved in
   :type 'string
   :group 'nucleo-completion)
 
-(defconst nucleo-completion-required-module-version "0.1.21"
+(defconst nucleo-completion-required-module-version "0.1.22"
   "Version of the prebuilt Rust module expected by this package.")
 
 (defcustom nucleo-completion-module-release-tag nil
@@ -75,25 +75,12 @@ never prompts."
 Each entry has the form (FILE . MESSAGE).")
 
 ;; The compiler cannot see the definitions inside the load-history guard.
-(eval-when-compile
-  (defvar nucleo-completion--loaded-module-file)
-  (defvar nucleo-completion--native-pattern-groups)
-  (defvar nucleo-completion--native-cache-scan))
+(eval-when-compile (defvar nucleo-completion--loaded-module-file))
 
-;; Emacs keeps the native module resident when Lisp is unloaded.  Keep
-;; its path and capabilities out of the loader's `load-history' entry.
+;; Emacs keeps the module resident across Lisp unloads.
 (let ((current-load-list nil))
   (defvar nucleo-completion--loaded-module-file nil
-    "File name of the dynamic module loaded by `nucleo-completion--load-module'.")
-
-  (defvar nucleo-completion--native-cache-scan nil
-    "Set by modules that build a candidate snapshot during scoring.")
-
-  (defvar nucleo-completion--native-pattern-groups nil
-    "Set by modules that accept Nucleo patterns in language match groups."))
-
-(defvar nucleo-completion--stale-module-warning-shown nil
-  "Non-nil after warning about an older installed dynamic module.")
+    "File name of the dynamic module loaded by `nucleo-completion--load-module'."))
 
 (defvar nucleo-completion--module-version-warning-shown nil
   "Non-nil after warning about an incompatible loaded dynamic module.")
@@ -175,30 +162,6 @@ Each entry has the form (FILE . MESSAGE).")
                       (nucleo-completion--module-release-directory-name)
                       triple))))
 
-(defun nucleo-completion--stale-installed-module-directories ()
-  "Return installed module directories for older configured releases."
-  (let ((triple (nucleo-completion--module-install-triple)))
-    (when (and triple
-               (file-directory-p nucleo-completion-module-directory))
-      (let* ((library (nucleo-completion--rust-library-name))
-             (current (directory-file-name
-                       (nucleo-completion--module-install-directory triple))))
-        (cl-loop for release-dir in
-                 (directory-files nucleo-completion-module-directory t "\\`[^.]")
-                 for module-dir = (expand-file-name triple release-dir)
-                 for module-file =
-                 (nucleo-completion--module-file-in-directory module-dir library)
-                 when (and (file-readable-p module-file)
-                           (not (string= (expand-file-name module-dir)
-                                         (expand-file-name current))))
-                 collect module-dir)))))
-
-(defun nucleo-completion--installed-module-directories ()
-  "Return installed module directories for the current platform."
-  (let ((triple (nucleo-completion--module-install-triple)))
-    (when triple
-      (list (nucleo-completion--module-install-directory triple)))))
-
 (defun nucleo-completion--development-module-directories ()
   "Return source-tree module directories used during local development."
   (list nucleo-completion--directory
@@ -234,78 +197,6 @@ incomplete or invalid selectors fall back to the older fixed filename."
         selected
       (expand-file-name library directory))))
 
-(defun nucleo-completion--module-files-in-directories (library directories)
-  "Return candidate module files named LIBRARY in DIRECTORIES."
-  (mapcar (lambda (directory)
-            (nucleo-completion--module-file-in-directory directory library))
-          directories))
-
-(defun nucleo-completion--installed-module-release-name (file)
-  "Return the local release directory name for installed module FILE.
-Return nil when FILE is not under `nucleo-completion-module-directory'."
-  (let* ((file (expand-file-name file))
-         (triple-dir (file-name-directory file))
-         (release-dir (and triple-dir
-                           (file-name-directory
-                            (directory-file-name triple-dir))))
-         (base-dir (and release-dir
-                        (file-name-directory
-                         (directory-file-name release-dir))))
-         (release-name (and release-dir
-                            (file-name-nondirectory
-                             (directory-file-name release-dir)))))
-    (when (and base-dir
-               (string= (file-name-as-directory (expand-file-name base-dir))
-                        (file-name-as-directory
-                         (expand-file-name nucleo-completion-module-directory))))
-      release-name)))
-
-(defun nucleo-completion--installed-module-stale-p (file)
-  "Return non-nil when installed module FILE is not for the configured release."
-  (let ((release (nucleo-completion--installed-module-release-name file)))
-    (and release
-         (not (string= release
-                       (nucleo-completion--module-release-directory-name))))))
-
-(defun nucleo-completion--loaded-installed-module-stale-p ()
-  "Return non-nil when the loaded installed module is for an older release."
-  (and nucleo-completion--loaded-module-file
-       (nucleo-completion--installed-module-stale-p
-        nucleo-completion--loaded-module-file)))
-
-(defun nucleo-completion--loaded-module-version ()
-  "Return the loaded Rust module version string, or nil."
-  (when (fboundp 'nucleo-completion-module-version)
-    (let ((version (ignore-errors (nucleo-completion-module-version))))
-      (and (stringp version) version))))
-
-(defun nucleo-completion--loaded-module-version-compatible-p ()
-  "Return non-nil when the loaded Rust module version is compatible.
-Test doubles that define the candidate API without loading the
-dynamic module are accepted so unit tests can exercise the module
-call path without a built binary."
-  (and (fboundp 'nucleo-completion-candidates)
-       (let ((version (nucleo-completion--loaded-module-version)))
-         (if version
-             (string= version nucleo-completion-required-module-version)
-           (not (featurep 'nucleo-completion-module))))))
-
-(defun nucleo-completion--maybe-warn-incompatible-loaded-module ()
-  "Warn once when the loaded Rust module version is incompatible."
-  (when (and (not nucleo-completion--module-version-warning-shown)
-             (fboundp 'nucleo-completion-candidates)
-             (not (nucleo-completion--loaded-module-version-compatible-p)))
-    (setq nucleo-completion--module-version-warning-shown t)
-    (display-warning
-     'nucleo-completion
-     (format
-      (concat
-       "Loaded Rust module version %s, but this package expects %s. "
-       "Install the matching module and restart Emacs.")
-      (or (nucleo-completion--loaded-module-version) "unknown")
-      nucleo-completion-required-module-version)
-     :warning)))
-
 (defun nucleo-completion--current-installed-module-file ()
   "Return the current configured installed module file, or nil."
   (let ((triple (nucleo-completion--module-install-triple)))
@@ -313,22 +204,6 @@ call path without a built binary."
       (nucleo-completion--module-file-in-directory
        (nucleo-completion--module-install-directory triple)
        (nucleo-completion--rust-library-name)))))
-
-(defun nucleo-completion--maybe-warn-stale-loaded-module ()
-  "Warn once when an older installed dynamic module was loaded."
-  (when (and (not nucleo-completion--stale-module-warning-shown)
-             (nucleo-completion--loaded-installed-module-stale-p))
-    (setq nucleo-completion--stale-module-warning-shown t)
-    (display-warning
-     'nucleo-completion
-     (format
-      (concat
-       "Loaded module release %s, but this package expects module release %s. "
-       "Run M-x nucleo-completion-install-module and restart Emacs.")
-      (nucleo-completion--installed-module-release-name
-       nucleo-completion--loaded-module-file)
-      (nucleo-completion--module-release-directory-name))
-     :warning)))
 
 (defun nucleo-completion--dynamic-modules-supported-p ()
   "Return non-nil when this Emacs can load dynamic modules."
@@ -343,25 +218,19 @@ call path without a built binary."
     (list (expand-file-name nucleo-completion-module-file)))
    (t
     (let* ((library (nucleo-completion--rust-library-name))
-           (preferred-directories
-            (append
-             (nucleo-completion--installed-module-directories)
-             (nucleo-completion--prebuilt-module-directories)
-             (nucleo-completion--development-module-directories)))
-           (preferred-files
-            (nucleo-completion--module-files-in-directories
-             library preferred-directories))
-           (load-path-files
-            (list
-             (locate-file "nucleo-completion-module"
-                          load-path (list module-file-suffix))
-             (locate-library library)))
-           (stale-files
-            (nucleo-completion--module-files-in-directories
-             library
-             (nucleo-completion--stale-installed-module-directories))))
+           (directories (append (nucleo-completion--prebuilt-module-directories)
+                                (nucleo-completion--development-module-directories))))
+      ;; Loading a different installed release would occupy this Emacs
+      ;; process even after installing the matching binary.
       (delete-dups
-       (delq nil (append preferred-files load-path-files stale-files)))))))
+       (delq nil
+             (append (list (nucleo-completion--current-installed-module-file))
+                     (mapcar (lambda (dir)
+                               (nucleo-completion--module-file-in-directory dir library))
+                             directories)
+                     (list (locate-file "nucleo-completion-module"
+                                        load-path (list module-file-suffix))
+                           (locate-library library)))))))))
 
 (defun nucleo-completion--load-module ()
   "Load the Rust dynamic module when it is available."
@@ -381,8 +250,7 @@ call path without a built binary."
                     (module-load file))
                   (setq loaded t
                         nucleo-completion--loaded-module-file file)
-                  (nucleo-completion--maybe-warn-stale-loaded-module)
-                  (nucleo-completion--maybe-warn-incompatible-loaded-module)
+                  (nucleo-completion--module-ready-p)
                   (throw 'loaded t))
               (error
                (push (cons file (error-message-string err))
@@ -402,14 +270,22 @@ call path without a built binary."
           "; "))))))
 
 (defun nucleo-completion--module-ready-p ()
-  "Return non-nil when the current Rust module provides a compatible API."
-  (prog1 (nucleo-completion--loaded-module-version-compatible-p)
-    (nucleo-completion--maybe-warn-incompatible-loaded-module)))
-
-(defun nucleo-completion--module-supports-history-p ()
-  "Return non-nil when the Rust module supports history tie sorting."
-  (and (nucleo-completion--module-ready-p)
-       (fboundp 'nucleo-completion-candidates-with-history)))
+  "Use only the scan API built for this package version."
+  (when (featurep 'nucleo-completion-module)
+    (let ((version (and (fboundp 'nucleo-completion-module-version)
+                        (ignore-errors (nucleo-completion-module-version)))))
+      (if (and (equal version nucleo-completion-required-module-version)
+               (fboundp 'nucleo-completion-scan))
+          t
+        (unless nucleo-completion--module-version-warning-shown
+          (setq nucleo-completion--module-version-warning-shown t)
+          (display-warning
+           'nucleo-completion
+           (format (concat "Loaded Rust module version %s, but this package expects %s "
+                           "with the scan API. Install the matching module and restart Emacs.")
+                   (or version "unknown") nucleo-completion-required-module-version)
+           :warning))
+        nil))))
 
 (provide 'nucleo-completion-loader)
 ;;; nucleo-completion-loader.el ends here

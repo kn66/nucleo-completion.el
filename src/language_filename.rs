@@ -5,7 +5,9 @@ use std::sync::Arc;
 
 use crate::filename::{self, FilenameExtension};
 use crate::hangul::HangulMatcher;
-use crate::languages::{self, PinyinInitialsMatcher, PinyinMatcher, MAX_REGEXP_BYTES};
+use crate::languages::{
+    self, regexp_alternatives, PinyinInitialsMatcher, PinyinMatcher, MAX_REGEXP_BYTES,
+};
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) enum FilenameLanguage {
@@ -14,44 +16,15 @@ pub(crate) enum FilenameLanguage {
     Hangul,
 }
 
-struct FilenameTerm<'a> {
-    leading: &'a str,
-    reading: &'a str,
-    attached: &'a str,
-    extension: &'a str,
-    reading_with_digits: &'a str,
-    punctuation_suffix: &'a str,
-}
-
-impl<'a> FilenameTerm<'a> {
-    fn parse(leading: &'a str, rest: &'a str) -> Option<Self> {
-        let boundary = rest.find(['-', '_', '.']).unwrap_or(rest.len());
-        let (reading_with_digits, suffix) = rest.split_at(boundary);
-        let (punctuation_suffix, extension) = filename::split_suffix(suffix)?;
-        let reading = reading_with_digits.trim_end_matches(|c: char| c.is_ascii_digit());
-        let attached = &rest[reading.len()..rest.len() - extension.len()];
-        if reading.is_empty() || (leading.is_empty() && attached.is_empty() && extension.is_empty())
-        {
-            return None;
-        }
-        Some(Self {
-            leading,
-            reading,
-            attached,
-            extension,
-            reading_with_digits,
-            punctuation_suffix,
-        })
+fn filename_parts<'a>(leading: &str, rest: &'a str) -> Option<(&'a str, &'a str)> {
+    let boundary = rest.find(['-', '_', '.']).unwrap_or(rest.len());
+    let (word, suffix) = rest.split_at(boundary);
+    let (_, extension) = filename::split_suffix(suffix)?;
+    let reading = word.trim_end_matches(|c: char| c.is_ascii_digit());
+    if reading.is_empty() || (leading.is_empty() && reading == rest) {
+        return None;
     }
-
-    fn readings(&self, language: FilenameLanguage) -> impl Iterator<Item = (&'a str, &'a str)> {
-        // A trailing digit can be part of pinyin or literal filename text.
-        // Try both interpretations and let the reading matcher validate tones.
-        let tonal = (matches!(language, FilenameLanguage::Pinyin)
-            && self.reading != self.reading_with_digits)
-            .then_some((self.reading_with_digits, self.punctuation_suffix));
-        std::iter::once((self.reading, self.attached)).chain(tonal)
-    }
+    Some((&rest[..rest.len() - extension.len()], extension))
 }
 
 enum FilenameReading {
@@ -73,17 +46,6 @@ impl FilenameReading {
         }
     }
 
-    fn cached<'a>(
-        term: &'a str,
-        language: FilenameLanguage,
-        cache: &mut ReadingCache<'a>,
-    ) -> Option<Arc<Self>> {
-        cache
-            .entry((term, language))
-            .or_insert_with(|| Self::new(term, language).map(Arc::new))
-            .clone()
-    }
-
     fn visit_ends(&self, text: &str, ignore_case: bool, mut visit: impl FnMut(usize)) {
         match self {
             Self::Pinyin(matcher) => matcher.prefix_ends(text).for_each(visit),
@@ -97,27 +59,20 @@ impl FilenameReading {
     }
 }
 
-struct FilenameAlternative {
-    reading: Arc<FilenameReading>,
-    leading: String,
-    attached: String,
-    literal_number: bool,
-}
-
-struct CompoundSegment {
-    literal: String,
+struct Segment {
+    // A filename match must begin with a reading. Only subsequent
+    // underscore-separated segments can also match their literal text.
+    literal: Option<String>,
     readings: Vec<(Arc<FilenameReading>, String)>,
 }
 
-struct CompoundAlternative {
+struct FilenameAlternative {
     leading: String,
-    first: Vec<(Arc<FilenameReading>, String)>,
-    segments: Vec<CompoundSegment>,
-    literal_number_tiebreak: bool,
+    segments: Vec<Segment>,
 }
 
 fn reading_parts(term: &str, language: FilenameLanguage) -> impl Iterator<Item = (&str, &str)> {
-    let split = term.find('-').unwrap_or(term.len());
+    let split = term.find(['-', '_']).unwrap_or(term.len());
     let (word, affix) = term.split_at(split);
     let base = word.trim_end_matches(|c: char| c.is_ascii_digit());
     let toned = (matches!(language, FilenameLanguage::Pinyin) && base.len() != word.len())
@@ -125,25 +80,55 @@ fn reading_parts(term: &str, language: FilenameLanguage) -> impl Iterator<Item =
     std::iter::once((base, &term[base.len()..])).chain(toned)
 }
 
-fn compile_readings<'a>(
-    term: &'a str,
-    language: FilenameLanguage,
-    cache: &mut ReadingCache<'a>,
-) -> Vec<(Arc<FilenameReading>, String)> {
-    // An initials-enabled compound may mix full readings and initials.
-    let full_pinyin =
-        matches!(language, FilenameLanguage::PinyinInitials).then_some(FilenameLanguage::Pinyin);
-    full_pinyin
-        .into_iter()
-        .chain(std::iter::once(language))
-        .flat_map(|language| reading_parts(term, language).map(move |part| (language, part)))
-        .filter_map(|(language, (reading, suffix))| {
-            Some((
-                FilenameReading::cached(reading, language, cache)?,
-                suffix.to_owned(),
-            ))
-        })
-        .collect()
+impl Segment {
+    fn compile<'a>(
+        term: &'a str,
+        language: FilenameLanguage,
+        cache: &mut ReadingCache<'a>,
+        compound: bool,
+    ) -> Self {
+        let mut readings = Vec::new();
+        // Initials-enabled compounds can mix full readings and initials.
+        let full = (compound && language == FilenameLanguage::PinyinInitials)
+            .then_some(FilenameLanguage::Pinyin);
+        for language in full.into_iter().chain([language]) {
+            for (word, suffix) in reading_parts(term, language) {
+                let reading = cache
+                    .entry((word, language))
+                    .or_insert_with(|| FilenameReading::new(word, language).map(Arc::new));
+                if let Some(reading) = reading {
+                    readings.push((Arc::clone(reading), suffix.to_owned()));
+                }
+            }
+        }
+        Self {
+            literal: None,
+            readings,
+        }
+    }
+
+    fn visit<'a>(
+        &self,
+        text: &'a str,
+        ignore_case: bool,
+        mut visit: impl FnMut(usize, &'a str, bool, bool),
+    ) {
+        if let Some(literal) = &self.literal {
+            if filename::literal_prefix(text, literal, ignore_case) {
+                let len = literal.chars().count();
+                visit(len, advance(text, len), false, true);
+            }
+        }
+        for (index, (reading, suffix)) in self.readings.iter().enumerate() {
+            reading.visit_ends(text, ignore_case, |end| {
+                let tail = advance(text, end);
+                if filename::literal_prefix(tail, suffix, ignore_case) {
+                    let len = suffix.chars().count();
+                    visit(end + len, advance(tail, len), suffix.is_empty(), index == 0);
+                }
+            });
+        }
+    }
 }
 
 fn advance(text: &str, count: usize) -> &str {
@@ -152,137 +137,24 @@ fn advance(text: &str, count: usize) -> &str {
         .map_or("", |(offset, _)| &text[offset..])
 }
 
-impl CompoundAlternative {
-    // A reading and its affix consume no underscores. Check only the ends
-    // the reading can reach; each matching segment advances through one
-    // separator, even when more than one reading has the same endpoint.
-    fn after_reading_separator<'a>(
-        readings: &[(Arc<FilenameReading>, String)],
-        text: &'a str,
-        ignore_case: bool,
-    ) -> Option<(usize, &'a str)> {
-        readings.iter().find_map(|(reading, suffix)| {
-            let mut next = None;
-            reading.visit_ends(text, ignore_case, |end| {
-                let tail = advance(text, end);
-                if filename::literal_prefix(tail, suffix, ignore_case) {
-                    let length = end + suffix.chars().count() + 1;
-                    if let Some(rest) =
-                        advance(tail, suffix.chars().count()).strip_prefix(['_', '＿'])
-                    {
-                        next = Some((length, rest));
-                    }
-                }
-            });
-            next
-        })
-    }
-
-    fn visit(
-        &self,
-        text: &str,
-        ignore_case: bool,
-        extension: &str,
-        visit: &mut impl FnMut(usize, &str, FilenameExtension<'_>, bool),
-    ) {
-        if !filename::literal_prefix(text, &self.leading, ignore_case) {
-            return;
-        }
-        let leading = self.leading.len();
-        let Some((first_len, mut tail)) =
-            Self::after_reading_separator(&self.first, advance(text, leading), ignore_case)
-        else {
-            return;
-        };
-        let mut length = leading + first_len;
-        let (last, intermediate) = self.segments.split_last().unwrap();
-        for segment in intermediate {
-            let literal_len = segment.literal.chars().count();
-            let literal = filename::literal_prefix(tail, &segment.literal, ignore_case)
-                .then(|| advance(tail, literal_len).strip_prefix(['_', '＿']))
-                .flatten()
-                .map(|rest| (literal_len + 1, rest));
-            let Some((segment_len, rest)) = literal
-                .or_else(|| Self::after_reading_separator(&segment.readings, tail, ignore_case))
-            else {
-                return;
-            };
-            length += segment_len;
-            tail = rest;
-        }
-        let prefer_literal_number = self.literal_number_tiebreak;
-        let literal_len = last.literal.chars().count();
-        if filename::literal_prefix(tail, &last.literal, ignore_case) {
-            visit(
-                length + literal_len,
-                advance(tail, literal_len),
-                FilenameExtension::new(extension, false),
-                prefer_literal_number,
-            );
-        }
-        for (index, (reading, suffix)) in last.readings.iter().enumerate() {
-            reading.visit_ends(tail, ignore_case, |end| {
-                let after = advance(tail, end);
-                if filename::literal_prefix(after, suffix, ignore_case) {
-                    let suffix_len = suffix.chars().count();
-                    visit(
-                        length + end + suffix_len,
-                        advance(after, suffix_len),
-                        FilenameExtension::new(extension, suffix_len == 0),
-                        prefer_literal_number && index == 0,
-                    );
-                }
-            });
-        }
-    }
-}
-
-fn compile_compound<'a>(
-    leading: &str,
-    rest: &'a str,
-    language: FilenameLanguage,
-    cache: &mut ReadingCache<'a>,
-) -> Option<CompoundAlternative> {
+fn compound_parts(rest: &str) -> Option<(&str, Vec<&str>, &str)> {
     let (stem, extension) = rest.split_at(rest.find('.').unwrap_or(rest.len()));
     filename::split_suffix(extension)?;
     if stem.chars().any(filename::is_component_boundary) {
         return None;
     }
-    if !stem.contains('_') {
+    let (first, tail) = stem.split_once('_')?;
+    let segments: Vec<_> = tail.split('_').collect();
+    if segments.iter().any(|segment| segment.is_empty()) {
         return None;
     }
-    let mut pieces = stem.split('_');
-    let first = compile_readings(pieces.next()?, language, cache);
-    if first.is_empty() {
-        return None;
-    }
-    let segments: Vec<_> = pieces
-        .map(|segment| CompoundSegment {
-            literal: segment.to_owned(),
-            readings: compile_readings(segment, language, cache),
-        })
-        .collect();
-    if segments.is_empty() || segments.iter().any(|segment| segment.literal.is_empty()) {
-        return None;
-    }
-    let literal_number_tiebreak = language == FilenameLanguage::Pinyin
-        && !extension.is_empty()
-        && segments
-            .last()
-            .is_some_and(|segment| segment.readings.len() == 2);
-    Some(CompoundAlternative {
-        leading: leading.to_owned(),
-        first,
-        segments,
-        literal_number_tiebreak,
-    })
+    Some((first, segments, extension))
 }
 
 pub(crate) struct LanguageFilenameMatcher {
     extension: String,
     alternatives: Vec<FilenameAlternative>,
-    highest_priority: u8,
-    compounds: Vec<CompoundAlternative>,
+    language: FilenameLanguage,
 }
 
 impl LanguageFilenameMatcher {
@@ -291,52 +163,41 @@ impl LanguageFilenameMatcher {
             return None;
         }
         let mut alternatives = Vec::new();
-        let mut compounds = Vec::new();
-        let mut reading_cache = HashMap::new();
+        // Leading splits share tails. Compile each distinct reading once
+        // to avoid a quadratic number of pinyin transition tables.
+        let mut cache = HashMap::new();
         for (leading, rest) in filename::leading_splits(term) {
-            if let Some(compound) = compile_compound(leading, rest, language, &mut reading_cache) {
-                compounds.push(compound);
-            }
-            let Some(term) = FilenameTerm::parse(leading, rest) else {
-                continue;
-            };
-            let mut interpretations: Vec<_> = term
-                .readings(language)
-                .enumerate()
-                .filter_map(|(index, (reading, attached))| {
-                    let reading = FilenameReading::cached(reading, language, &mut reading_cache)?;
-                    Some(FilenameAlternative {
-                        reading,
-                        leading: term.leading.to_owned(),
-                        attached: attached.to_owned(),
-                        literal_number: index == 0,
-                    })
-                })
-                .collect();
-            // Only two valid interpretations with an extension get the tie break.
-            if interpretations.len() != 2 || term.extension.is_empty() {
-                for alternative in &mut interpretations {
-                    alternative.literal_number = false;
+            if let Some((first, pieces, _)) = compound_parts(rest) {
+                let first = Segment::compile(first, language, &mut cache, true);
+                if !first.readings.is_empty() {
+                    let mut segments = vec![first];
+                    segments.extend(pieces.into_iter().map(|piece| Segment {
+                        literal: Some(piece.to_owned()),
+                        ..Segment::compile(piece, language, &mut cache, true)
+                    }));
+                    alternatives.push(FilenameAlternative {
+                        leading: leading.to_owned(),
+                        segments,
+                    });
                 }
             }
-            alternatives.extend(interpretations);
+            if let Some((stem, _)) = filename_parts(leading, rest) {
+                let segment = Segment::compile(stem, language, &mut cache, false);
+                if !segment.readings.is_empty() {
+                    alternatives.push(FilenameAlternative {
+                        leading: leading.to_owned(),
+                        segments: vec![segment],
+                    });
+                }
+            }
         }
-        if alternatives.is_empty() && compounds.is_empty() {
+        if alternatives.is_empty() {
             return None;
         }
         Some(Self {
             extension: term[term.find('.').unwrap_or(term.len())..].to_owned(),
-            highest_priority: filename::encode_priority(
-                filename::MAX_PRIORITY,
-                alternatives
-                    .iter()
-                    .any(|alternative| alternative.literal_number)
-                    || compounds
-                        .iter()
-                        .any(|compound| compound.literal_number_tiebreak),
-            ),
+            language,
             alternatives,
-            compounds,
         })
     }
 
@@ -352,35 +213,40 @@ impl LanguageFilenameMatcher {
         ignore_case: bool,
         mut visit: impl FnMut(usize, &str, FilenameExtension<'_>, bool),
     ) {
-        for compound in &self.compounds {
-            compound.visit(text, ignore_case, &self.extension, &mut visit);
-        }
-        for alternative in &self.alternatives {
+        'alternative: for alternative in &self.alternatives {
             if !filename::literal_prefix(text, &alternative.leading, ignore_case) {
                 continue;
             }
-            // Query affixes are ASCII; candidate affixes can be fullwidth.
-            let leading_length = alternative.leading.len();
-            let mut chars = text.chars();
-            if leading_length > 0 {
-                chars.nth(leading_length - 1);
-            }
-            let text = chars.as_str();
-            alternative.reading.visit_ends(text, ignore_case, |length| {
-                let mut chars = text.chars();
-                chars.nth(length - 1);
-                if filename::literal_prefix(chars.as_str(), &alternative.attached, ignore_case) {
-                    let attached_length = alternative.attached.len();
-                    if attached_length > 0 {
-                        chars.nth(attached_length - 1);
+            // Query prefixes are ASCII, but candidates can use fullwidth forms.
+            let mut length = alternative.leading.len();
+            let mut tail = advance(text, length);
+            let (last, preceding) = alternative.segments.split_last().unwrap();
+            for segment in preceding {
+                // All successful readings must end at the same separator.
+                let mut next = None;
+                segment.visit(tail, ignore_case, |len, rest, _, _| {
+                    if let Some(rest) = rest.strip_prefix(['_', '＿']) {
+                        next = Some((len + 1, rest));
                     }
-                    visit(
-                        leading_length + length + attached_length,
-                        chars.as_str(),
-                        FilenameExtension::new(&self.extension, attached_length == 0),
-                        alternative.literal_number,
-                    );
-                }
+                });
+                let Some((len, rest)) = next else {
+                    continue 'alternative;
+                };
+                length += len;
+                tail = rest;
+            }
+            // A trailing digit breaks ties only when both a literal number
+            // and a pinyin tone are valid interpretations before an extension.
+            let tiebreak = self.language == FilenameLanguage::Pinyin
+                && !self.extension.is_empty()
+                && last.readings.len() == 2;
+            last.visit(tail, ignore_case, |len, rest, allow_gap, literal| {
+                visit(
+                    length + len,
+                    rest,
+                    FilenameExtension::new(&self.extension, allow_gap),
+                    tiebreak && literal,
+                );
             });
         }
     }
@@ -414,9 +280,6 @@ impl LanguageFilenameMatcher {
                     best = best.max(quality);
                 },
             );
-            if best == Some(self.highest_priority) {
-                break;
-            }
             at_component_start = filename::is_component_boundary(character);
         }
         best
@@ -436,21 +299,17 @@ pub(crate) fn regexp(term: &str, language: FilenameLanguage) -> Option<String> {
     let mut parsed = false;
     let mut total_bytes = 0;
     for (leading, rest) in filename::leading_splits(term) {
-        let Some(term) = FilenameTerm::parse(leading, rest) else {
+        let Some((stem, extension)) = filename_parts(leading, rest) else {
             continue;
         };
         parsed = true;
-        for (reading, attached) in term.readings(language) {
+        for (reading, attached) in reading_parts(stem, language) {
             if let Some(reading) = reading_regexp(reading) {
                 let mut expression = String::new();
-                filename::append_literal_regexp(&mut expression, term.leading);
+                filename::append_literal_regexp(&mut expression, leading);
                 expression.push_str(&reading);
                 filename::append_literal_regexp(&mut expression, attached);
-                filename::append_extension_regexp(
-                    &mut expression,
-                    term.extension,
-                    attached.is_empty(),
-                );
+                filename::append_extension_regexp(&mut expression, extension, attached.is_empty());
                 total_bytes += expression.len();
                 if total_bytes > MAX_REGEXP_BYTES {
                     return None;
@@ -461,46 +320,24 @@ pub(crate) fn regexp(term: &str, language: FilenameLanguage) -> Option<String> {
     }
     // Compose segment alternatives independently, keeping the expression
     // linear while preserving literal numbers and pinyin tone interpretations.
-    for (leading, rest) in filename::leading_splits(term) {
-        let (stem, extension) = rest.split_at(rest.find('.').unwrap_or(rest.len()));
-        if !stem.contains('_')
-            || filename::split_suffix(extension).is_none()
-            || stem.chars().any(filename::is_component_boundary)
-        {
-            continue;
-        }
-        let mut pieces = stem.split('_');
-        let segment_regexp = |segment: &str, last: bool| -> Option<String> {
-            let expressions: Vec<_> = reading_parts(segment, language)
-                .filter_map(|(reading, suffix)| {
-                    let mut expression = reading_regexp(reading)?;
-                    filename::append_literal_regexp(&mut expression, suffix);
-                    if last {
-                        filename::append_extension_regexp(
-                            &mut expression,
-                            extension,
-                            suffix.is_empty(),
-                        );
-                    }
-                    Some(expression)
-                })
-                .collect();
-            match expressions.as_slice() {
-                [] => None,
-                [only] => Some(only.clone()),
-                _ => Some(format!("\\(?:{}\\)", expressions.join("\\|"))),
+    let segment_regexp = |segment: &str, extension: &str| {
+        let mut expressions = Vec::new();
+        for (reading, suffix) in reading_parts(segment, language) {
+            if let Some(mut expression) = reading_regexp(reading) {
+                filename::append_literal_regexp(&mut expression, suffix);
+                filename::append_extension_regexp(&mut expression, extension, suffix.is_empty());
+                expressions.push(expression);
             }
-        };
-        let Some(first) = pieces
-            .next()
-            .and_then(|segment| segment_regexp(segment, false))
-        else {
-            continue;
-        };
-        let segments: Vec<_> = pieces.collect();
-        if segments.iter().any(|segment| segment.is_empty()) {
-            continue;
         }
+        regexp_alternatives(expressions)
+    };
+    for (leading, rest) in filename::leading_splits(term) {
+        let Some((first, segments, extension)) = compound_parts(rest) else {
+            continue;
+        };
+        let Some(first) = segment_regexp(first, "") else {
+            continue;
+        };
         let mut expression = String::new();
         filename::append_literal_regexp(&mut expression, leading);
         expression.push_str(&first);
@@ -508,11 +345,13 @@ pub(crate) fn regexp(term: &str, language: FilenameLanguage) -> Option<String> {
             filename::append_literal_regexp(&mut expression, "_");
             let mut literal = String::new();
             filename::append_literal_regexp(&mut literal, segment);
-            let last = index + 1 == segments.len();
-            if last {
-                filename::append_extension_regexp(&mut literal, extension, false);
-            }
-            if let Some(reading) = segment_regexp(segment, last) {
+            let extension = if index + 1 == segments.len() {
+                extension
+            } else {
+                ""
+            };
+            filename::append_extension_regexp(&mut literal, extension, false);
+            if let Some(reading) = segment_regexp(segment, extension) {
                 expression.push_str("\\(?:");
                 expression.push_str(&literal);
                 expression.push_str("\\|");
@@ -532,12 +371,7 @@ pub(crate) fn regexp(term: &str, language: FilenameLanguage) -> Option<String> {
     if !parsed {
         return reading_regexp(term);
     }
-    let expression = match expressions.as_slice() {
-        [] => return None,
-        [only] => only.clone(),
-        _ => format!("\\(?:{}\\)", expressions.join("\\|")),
-    };
-    (expression.len() <= MAX_REGEXP_BYTES).then_some(expression)
+    regexp_alternatives(expressions).filter(|expression| expression.len() <= MAX_REGEXP_BYTES)
 }
 
 #[cfg(test)]
@@ -566,6 +400,20 @@ mod tests {
         assert!(korean.match_quality("감사_회의.txt", false).is_some());
         assert!(regexp("zhongguo_huiyi.txt", FilenameLanguage::Pinyin).is_some());
         assert!(regexp("ㄱㅅ_ㅎㅇ.txt", FilenameLanguage::Hangul).is_some());
+    }
+
+    #[test]
+    fn repeated_readings_keep_literal_and_fullwidth_segments() {
+        let matcher = LanguageFilenameMatcher::new(
+            "zhongguo_zhongguo_zhongguo.txt",
+            FilenameLanguage::Pinyin,
+        )
+        .unwrap();
+        assert_eq!(
+            matcher.find("😀中国＿zhongguo_中国.txt", 0, false),
+            Some((1, 19))
+        );
+        assert_eq!(matcher.find("中国/zhongguo_中国.txt", 0, false), None);
     }
 
     #[test]

@@ -18,8 +18,14 @@
               candidates (cdr candidates))))
     head))
 
-(defun nucleo-bench--delete-dups (items)
-  (delete-dups (mapcar #'nucleo-completion--plain-candidate items)))
+(defun nucleo-bench--hash-dedup (items)
+  "Compare the package with a single pass using an explicit hash table."
+  (let ((seen (make-hash-table :test #'equal))
+        result)
+    (dolist (item items (nreverse result))
+      (unless (gethash item seen)
+        (puthash item t seen)
+        (push (substring-no-properties item) result)))))
 
 (defun nucleo-bench--compare (name symbol alternative input request runs)
   "Time SYMBOL and ALTERNATIVE on INPUT and through REQUEST for RUNS calls."
@@ -79,5 +85,5 @@
       (princ (format "%d candidates\n" size))
       (nucleo-bench--compare 'manual-copy 'nucleo-completion--copy-without-base-size
                              #'nucleo-bench--manual-copy dotted request runs)
-      (nucleo-bench--compare 'delete-dups 'nucleo-completion--plain-unique-candidates
-                             #'nucleo-bench--delete-dups items request runs))))
+      (nucleo-bench--compare 'hash-dedup 'nucleo-completion--plain-unique-candidates
+                             #'nucleo-bench--hash-dedup items request runs))))

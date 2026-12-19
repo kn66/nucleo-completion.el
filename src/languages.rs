@@ -19,6 +19,14 @@ static PINYIN: OnceLock<BTreeMap<String, String>> = OnceLock::new();
 static PINYIN_TONES: OnceLock<BTreeMap<String, String>> = OnceLock::new();
 static PINYIN_INITIALS: OnceLock<HashMap<char, u32>> = OnceLock::new();
 
+// Emacs noncapturing groups preserve the match numbering of callers.
+pub(crate) fn regexp_alternatives(mut expressions: Vec<String>) -> Option<String> {
+    match expressions.len() {
+        0 | 1 => expressions.pop(),
+        _ => Some(format!("\\(?:{}\\)", expressions.join("\\|"))),
+    }
+}
+
 fn pinyin_key(reading: Pinyin, with_tone: bool) -> Cow<'static, str> {
     let value = if with_tone {
         reading.with_tone_num_end()
@@ -480,11 +488,7 @@ fn expand_pinyin_suffixes<'a>(
             if length > MAX_REGEXP_BYTES {
                 return None;
             }
-            let result = if alternatives.len() == 1 {
-                alternatives.pop().unwrap()
-            } else {
-                format!("\\(?:{}\\)", alternatives.join("\\|"))
-            };
+            let result = regexp_alternatives(alternatives)?;
             if result.len() > MAX_REGEXP_BYTES {
                 return None;
             }

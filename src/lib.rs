@@ -20,13 +20,7 @@ emacs::plugin_is_GPL_compatible!();
     defun_prefix = "nucleo-completion",
     mod_in_name = false
 )]
-fn init(env: &Env) -> Result<()> {
-    for capability in [
-        "nucleo-completion--native-pattern-groups",
-        "nucleo-completion--native-cache-scan",
-    ] {
-        env.call("set", [env.intern(capability)?, env.intern("t")?])?;
-    }
+fn init(_: &Env) -> Result<()> {
     Ok(())
 }
 

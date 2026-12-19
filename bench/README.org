@@ -7,9 +7,8 @@ Run from the repository root after building the release module:
   emacs -Q --batch -L . -l bench/language-search.el
 #+end_src
 
-The script compares the legacy Lisp regexp scan with automatic native selection
-in the same Emacs process.  It disables only the combined entry point for the
-legacy measurement.  Both modes use the same candidate list and release binary.
+The script compares Lisp merging with automatic native selection in the same
+Emacs process.  Both modes use the same candidate list and release binary.
 The default is five iterations; change ~nucleo-benchmark-iterations~ before
 loading the script to choose a different count.
 
@@ -58,10 +57,9 @@ Build the release module, byte-compile the Lisp package, then run:
     -l bench/native-postprocessing.el
 #+end_src
 
-Both benchmark scripts load the working tree's release binary explicitly,
-avoiding an installed module with the same version.  This comparison keeps the
-previous combined regexp scan enabled in the legacy path and disables only the
-new history lookup and merged-result API.
+The script loads the working tree's release binary explicitly.  Since 0.1.22
+it measures the current scan only.  The comparison below is historical and
+requires a checkout with both APIs to reproduce.
 
 The synthetic candidates are 80% ASCII file names, 10% ~kensaku~ names and 10%
 Japanese ~検索結果~ names.  The query is ~kensaku~.  The history workloads use
@@ -212,7 +210,8 @@ The Linux command prints CSV for ~completion-all-completions~ on the same
 mixed file names as ~language-search.el~.  Set ~nucleo-benchmark-rounds~
 or ~nucleo-benchmark-candidate-counts~ before loading the script to change
 the defaults.  Each round starts with an empty candidate cache (~cold~),
-then repeats ~kensaku~ four times (~warm~) and changes the query through
+then repeats ~kensaku~ once (~immediate~) and three more times (~warm~).
+The benchmark then changes the query through
 ~k~, ~ken~, ~kens~, ~kensaku~ (~typing~) on the same table.  Dictionary
 warmup, explicit garbage collection before each pass and checksums are
 outside the timer.  The ~ms~ column reports elapsed time.  The ~cpu_ms~

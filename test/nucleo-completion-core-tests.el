@@ -11,10 +11,14 @@
                    '("foo\tbar" "baz\n" "foo\\ bar"))))
   (should (equal (nucleo-completion--terms "   ") nil)))
 
-(ert-deftest nucleo-completion-terms-cache-test ()
-  (let ((nucleo-completion--terms-cache (make-hash-table :test #'equal)))
-    (should (eq (nucleo-completion--terms "foo bar")
-                (nucleo-completion--terms "foo bar")))))
+(ert-deftest nucleo-completion-pass-cache-keeps-matchers-distinct-test ()
+  "The same input can be a split query, an expansion and a whole word."
+  (let ((nucleo-completion--pass-cache (make-hash-table :test #'equal))
+        (nucleo-completion-regexp-functions (list (lambda (_) "日本"))))
+    (should (equal (nucleo-completion--terms "nihon") '("nihon")))
+    (should (equal (nucleo-completion--regexp-function-regexps "nihon") '("日本")))
+    (should (nucleo-completion--exact-word-match-p "nihon" "go nihon"))
+    (should-not (nucleo-completion--exact-word-match-p "nihon" "nihongo"))))
 
 (ert-deftest nucleo-completion-flex-nospace-test ()
   (let ((completion-flex-nospace t)

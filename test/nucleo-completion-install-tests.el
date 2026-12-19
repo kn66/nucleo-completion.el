@@ -124,6 +124,7 @@
          (destination
           (expand-file-name (concat "libnucleo_completion_module-"
                                     (secure-hash 'sha256 payload) ".so") directory))
+         (original-featurep (symbol-function 'featurep))
          downloads
          messages)
     (unwind-protect
@@ -144,8 +145,10 @@
                     ((symbol-function 'nucleo-completion--load-module)
                      (lambda ()
                        (error "Loaded module should not be reloaded")))
-                    ((symbol-function 'nucleo-completion--module-ready-p)
-                     (lambda () t))
+                    ((symbol-function 'featurep)
+                     (lambda (feature &optional subfeature)
+                       (or (eq feature 'nucleo-completion-module)
+                           (funcall original-featurep feature subfeature))))
                     ((symbol-function 'message)
                      (lambda (format-string &rest args)
                        (push (apply #'format format-string args) messages))))
@@ -367,26 +370,6 @@
       (should (commandp 'nucleo-completion-ensure-module))
       (should (eq (nucleo-completion-ensure-module) t))
       (should (equal install-args '(nil nil))))))
-
-(ert-deftest nucleo-completion-ensure-module-installs-stale-loaded-module-test ()
-  (let ((install-args nil))
-    (cl-letf (((symbol-function 'nucleo-completion--dynamic-modules-supported-p)
-               (lambda () t))
-              ((symbol-function 'nucleo-completion--module-ready-p)
-               (lambda () t))
-              ((symbol-function 'nucleo-completion--loaded-installed-module-stale-p)
-               (lambda () t))
-              ((symbol-function 'nucleo-completion--load-module)
-               (lambda ()
-                 (error "Loaded stale module should not be loaded again")))
-              ((symbol-function 'nucleo-completion--current-installed-module-file)
-               (lambda () nil))
-              ((symbol-function 'nucleo-completion-install-module)
-               (lambda (&optional force no-confirm)
-                 (setq install-args (list force no-confirm))
-                 "/tmp/nucleo-module")))
-      (should (eq (nucleo-completion-ensure-module) t))
-      (should (equal install-args '(nil t))))))
 
 (provide 'nucleo-completion-install-tests)
 ;;; nucleo-completion-install-tests.el ends here

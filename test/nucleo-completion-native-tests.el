@@ -2,6 +2,11 @@
 
 (require 'nucleo-completion-test-helper)
 
+(defun nucleo-completion-tests--lisp-merge (&rest args)
+  "Run the fuzzy scan and merge language matches in Lisp."
+  (cl-letf (((symbol-function 'nucleo-completion--language-scan-groups) #'ignore))
+    (apply #'nucleo-completion--module-completion-results args)))
+
 (defun nucleo-completion-tests--numbered-a-candidates (count)
   "Return COUNT candidates that all match the pattern \"a\"."
   (cl-loop for i below count
@@ -50,41 +55,14 @@
 (ert-deftest nucleo-completion-scrub-candidates-keeps-list-when-clean-test ()
   (let* ((candidates '("foo" "bar"))
          (result (nucleo-completion--scrub-candidates candidates)))
-    (should (eq (car result) candidates))
-    (should-not (cdr result))))
-
-(ert-deftest nucleo-completion-scrub-candidates-keeps-properties-when-disabled-test ()
-  (let* ((candidate (propertize "foo" 'consult-location 'marker))
-         (candidates (list candidate))
-         (nucleo-completion-scrub-non-unicode-candidates nil)
-         (nucleo-completion--force-scrub-non-unicode-candidates nil)
-         (result (nucleo-completion--scrub-candidates candidates)))
-    (should (eq (car result) candidates))
-    (should-not (cdr result))
-    (should (eq (caar result) candidate))))
+    (should (eq result candidates))))
 
 (ert-deftest nucleo-completion-scrub-candidates-strips-non-unicode-test ()
-  (let* ((tofu (string #x200002))
-         (consult-cand (concat "abc-def" tofu))
-         (nucleo-completion-scrub-non-unicode-candidates t)
-         (result (nucleo-completion--scrub-candidates
-                  (list "foo" consult-cand)))
-         (cleaned (car result))
-         (map (cdr result)))
-    (should (equal cleaned '("foo" "abc-def")))
-    (should map)
-    (should (eq (gethash (cadr cleaned) map) consult-cand))))
-
-(ert-deftest nucleo-completion-scrub-candidates-skips-size-scan-test ()
-  (let ((tofu (string #x200002))
-        (nucleo-completion-scrub-non-unicode-candidates t)
-        (original-make-hash-table (symbol-function 'make-hash-table)))
-    (cl-letf (((symbol-function 'make-hash-table)
-               (lambda (&rest args)
-                 (should-not (memq :size args))
-                 (apply original-make-hash-table args))))
-      (should (cdr (nucleo-completion--scrub-candidates
-                    (list "foo" (concat "bar" tofu))))))))
+  (let* ((clean (propertize "foo" 'consult-location 'marker))
+         (marked (concat "abc-def" (string #x200002)))
+         (result (nucleo-completion--scrub-candidates (list clean marked))))
+    (should (equal result '("foo" "abc-def")))
+    (should (eq (car result) clean))))
 
 (ert-deftest nucleo-completion-module-results-restores-original-candidates-test ()
   "Tofu-bearing candidates round-trip through the module unchanged."
@@ -92,10 +70,10 @@
          (consult-cand (concat "abc-def" tofu))
          (nucleo-completion-scrub-non-unicode-candidates t)
          (received-input nil))
-    (cl-letf (((symbol-function 'nucleo-completion-candidates)
+    (cl-letf (((symbol-function 'nucleo-completion-scan)
                (lambda (_needle candidates _ignore-case _by-length
                                 _alphabetically _limit
-                                &optional return-all-scores)
+                                return-all-scores &rest _options)
                  (setq received-input candidates)
                  (nucleo-completion-tests--bundle
                   (mapcar (lambda (c) (list c 100 nil)) candidates)
@@ -109,22 +87,15 @@
         (should (eq (car (cadr top-info)) consult-cand))))))
 
 (ert-deftest nucleo-completion-module-results-keeps-scores-after-scrub-test ()
-  "Restored scrubbed candidates keep module score text properties."
+  "Attach scores to the original candidates after scrubbing."
   (let* ((tofu (string #x200009))
          (consult-cand (concat "abc-def" tofu))
          (nucleo-completion-scrub-non-unicode-candidates t))
-    (cl-letf (((symbol-function 'nucleo-completion-candidates)
+    (cl-letf (((symbol-function 'nucleo-completion-scan)
                (lambda (_needle candidates _ignore-case _by-length
                                 _alphabetically _limit
-                                &optional return-all-scores)
-                 (list (if return-all-scores
-                           (list (nucleo-completion--propertize-score
-                                  (car candidates) 100)
-                                 (nucleo-completion--propertize-score
-                                  (cadr candidates) 50))
-                         candidates)
-                       nil
-                       (when return-all-scores '(100 50))))))
+                                return-all-scores &rest _options)
+                 (list candidates nil (when return-all-scores '(100 50)) '(0 . 2)))))
       (let* ((bundle (nucleo-completion--module-results
                       "abc" (list "foo" consult-cand) nil 0 t))
              (returned (nucleo-completion--bundle-candidates bundle)))
@@ -140,7 +111,7 @@
   (let* ((tofu (string #x20000c))
          (consult-cand (concat "abc-def" tofu))
          (nucleo-completion-scrub-non-unicode-candidates t))
-    (cl-letf (((symbol-function 'nucleo-completion-candidates)
+    (cl-letf (((symbol-function 'nucleo-completion-scan)
                (lambda (&rest _)
                  (list nucleo-completion--interrupted-sentinel nil nil)))
               ((symbol-function 'nucleo-completion--restore-bundle-candidates)
@@ -158,10 +129,10 @@
          (cand-b (concat "same" tofu-b))
          (nucleo-completion-scrub-non-unicode-candidates t)
          received-input)
-    (cl-letf (((symbol-function 'nucleo-completion-candidates)
+    (cl-letf (((symbol-function 'nucleo-completion-scan)
                (lambda (_needle candidates _ignore-case _by-length
                                 _alphabetically _limit
-                                &optional return-all-scores)
+                                return-all-scores &rest _options)
                  (setq received-input candidates)
                  (nucleo-completion-tests--bundle
                   (mapcar (lambda (c) (list c 100 nil)) candidates)
@@ -176,68 +147,9 @@
         (should (eq (caar top-info) cand-a))
         (should (eq (caadr top-info) cand-b))))))
 
-(ert-deftest nucleo-completion-module-results-restores-copied-scrubbed-candidates-test ()
-  "Copied scrubbed candidates still restore to their originals."
-  (let* ((tofu-a (string #x200007))
-         (tofu-b (string #x200008))
-         (cand-a (concat "same" tofu-a))
-         (cand-b (concat "same" tofu-b))
-         (nucleo-completion-scrub-non-unicode-candidates t))
-    (cl-letf (((symbol-function 'nucleo-completion-candidates)
-               (lambda (_needle candidates _ignore-case _by-length
-                                _alphabetically _limit
-                                &optional return-all-scores)
-                 (let ((triples
-                        (mapcar (lambda (candidate)
-                                  (list (copy-sequence candidate) 100 nil))
-                                candidates)))
-                   (nucleo-completion-tests--bundle
-                    triples return-all-scores)))))
-      (let* ((bundle (nucleo-completion--module-results
-                      "same" (list cand-a cand-b) nil 2))
-             (returned (nucleo-completion--bundle-candidates bundle))
-             (top-info (nucleo-completion--bundle-top-info bundle)))
-        (should (eq (car returned) cand-a))
-        (should (eq (cadr returned) cand-b))
-        (should (eq (caar top-info) cand-a))
-        (should (eq (caadr top-info) cand-b))))))
-
-(ert-deftest nucleo-completion-module-results-restores-copied-scrub-collisions-test ()
-  "Copied candidates restore correctly when clean and scrubbed text collide."
-  (let* ((tofu (string #x20000a))
-         (clean (propertize "same" 'nucleo-test-clean t))
-         (scrubbed (concat "same" tofu))
-         (nucleo-completion-scrub-non-unicode-candidates t))
-    (cl-letf (((symbol-function 'nucleo-completion-candidates)
-               (lambda (_needle candidates _ignore-case _by-length
-                                _alphabetically _limit
-                                &optional return-all-scores)
-                 (let ((triples
-                        (cl-loop for candidate in candidates
-                                 for score in '(100 100)
-                                 collect
-                                 (list (nucleo-completion--propertize-score
-                                        (copy-sequence candidate) score)
-                                       score nil))))
-                   (nucleo-completion-tests--bundle
-                    triples return-all-scores)))))
-      (let* ((bundle (nucleo-completion--module-results
-                      "same" (list clean scrubbed) nil 2 t))
-             (returned (nucleo-completion--bundle-candidates bundle))
-             (top-info (nucleo-completion--bundle-top-info bundle)))
-        (should (equal (mapcar #'substring-no-properties returned)
-                       (list clean scrubbed)))
-        (should (get-text-property 0 'nucleo-test-clean (car returned)))
-        (should (equal (nucleo-completion--candidate-score (car returned))
-                       100))
-        (should (equal (nucleo-completion--candidate-score (cadr returned))
-                       100))
-        (should (eq (caar top-info) clean))
-        (should (eq (caadr top-info) scrubbed))))))
-
 (ert-deftest nucleo-completion-native-module-restores-reordered-scrub-collisions-test ()
   "Native module results keep identity when scrubbed collisions reorder."
-  (unless (nucleo-completion--module-supports-history-p)
+  (unless (nucleo-completion--module-ready-p)
     (ert-skip "History-aware Rust module is not available"))
   (let* ((tofu (string #x20000b))
          (clean (propertize "same" 'nucleo-test-clean t))
@@ -258,36 +170,26 @@
                                    top-info))
                    (list scrubbed clean)))))
 
-(ert-deftest nucleo-completion-module-results-skips-non-unicode-scan-by-default-test ()
-  "Ordinary module calls avoid the per-candidate non-Unicode scan by default."
+(ert-deftest nucleo-completion-module-results-propagates-other-type-errors-test ()
+  "Only an encoding error permits a retry with altered candidates."
   (let ((nucleo-completion-scrub-non-unicode-candidates nil))
-    (cl-letf (((symbol-function 'nucleo-completion--scrub-non-unicode-string)
-               (lambda (_candidates)
-                 (error "Non-Unicode scrub should not run")))
-              ((symbol-function 'nucleo-completion-candidates)
-               (lambda (_needle candidates _ignore-case _by-length
-                                _alphabetically _limit
-                                &optional return-all-scores)
-                 (should (equal candidates '("foo" "bar")))
-                 (nucleo-completion-tests--bundle
-                  '(("foo" 100 nil) ("bar" 90 nil))
-                  return-all-scores))))
-      (should (equal (nucleo-completion--bundle-candidates
-                      (nucleo-completion--module-results
-                       "f" '("foo" "bar") nil 0))
-                     '("foo" "bar"))))))
+    (cl-letf (((symbol-function 'nucleo-completion-scan)
+               (lambda (&rest _) (signal 'wrong-type-argument '(stringp 42)))))
+      (should (equal (should-error (nucleo-completion--module-results
+                                    "f" '("foo" "bar") nil 0)
+                                   :type 'wrong-type-argument)
+                     '(wrong-type-argument stringp 42))))))
 
 (ert-deftest nucleo-completion-module-results-retries-non-unicode-scrub-test ()
   "Module Unicode encoder failures enable scrub retry for that call."
   (let* ((tofu (string #x200006))
          (consult-cand (concat "\"日本太郎\" <taro@example.invalid>" tofu))
          (nucleo-completion-scrub-non-unicode-candidates nil)
-         (nucleo-completion--force-scrub-non-unicode-candidates nil)
          calls received-inputs)
-    (cl-letf (((symbol-function 'nucleo-completion-candidates)
+    (cl-letf (((symbol-function 'nucleo-completion-scan)
                (lambda (_needle candidates _ignore-case _by-length
                                 _alphabetically _limit
-                                &optional return-all-scores)
+                                return-all-scores &rest _options)
                  (push candidates received-inputs)
                  (setq calls (1+ (or calls 0)))
                  (if (= calls 1)
@@ -303,8 +205,25 @@
         (should (equal (nreverse received-inputs)
                        (list (list consult-cand)
                              '("\"日本太郎\" <taro@example.invalid>"))))
-        (should-not nucleo-completion--force-scrub-non-unicode-candidates)
+        (should-not nucleo-completion-scrub-non-unicode-candidates)
         (should (eq (car returned) consult-cand))))))
+
+(ert-deftest nucleo-completion-scrub-retry-is-local-test ()
+  "A failed encoding must not strip markers from the next module request."
+  (let* ((marked (propertize (concat "foo" (string #x200002)) 'source 1))
+         (table (list marked))
+         (nucleo-completion-scrub-non-unicode-candidates nil)
+         inputs)
+    (cl-letf (((symbol-function 'nucleo-completion-scan)
+               (lambda (_needle candidates &rest _)
+                 (push (car candidates) inputs)
+                 (when (eq (car candidates) marked)
+                   (signal 'wrong-type-argument (list 'unicode-string-p marked)))
+                 (list (copy-sequence candidates) nil nil))))
+      (dotimes (_ 2)
+        (should (eq (caar (nucleo-completion--module-results "fo" table nil 0)) marked)))
+      (should (equal (nreverse inputs) (list marked "foo" marked "foo")))
+      (should (eq (car table) marked)))))
 
 (ert-deftest nucleo-completion-module-results-keeps-propertized-candidates-test ()
   "Propertized candidates are passed to the module unchanged."
@@ -314,10 +233,10 @@
                         'invisible t))
          (nucleo-completion-scrub-non-unicode-candidates nil)
          received-input)
-    (cl-letf (((symbol-function 'nucleo-completion-candidates)
+    (cl-letf (((symbol-function 'nucleo-completion-scan)
                (lambda (_needle candidates _ignore-case _by-length
                                 _alphabetically _limit
-                                &optional return-all-scores)
+                                return-all-scores &rest _options)
                  (setq received-input candidates)
                  (should (eq (car candidates) consult-cand))
                  (should (eq (get-text-property 0 'consult-location
@@ -343,13 +262,13 @@
   "Lisp replacements must receive the public list even for large tables."
   (let ((nucleo-completion--cache-minimum-candidates 1)
         (table (list "foo" "bar")))
-    (cl-letf (((symbol-function 'nucleo-completion-candidates)
+    (cl-letf (((symbol-function 'nucleo-completion-scan)
                (lambda (_query items &rest _) (should (eq items table)))))
-      (nucleo-completion--call-module "fo" table nil 0 nil))))
+      (nucleo-completion--module-results "fo" table nil 0 nil))))
 
 (ert-deftest nucleo-completion-cache-mutable-table-test ()
   "Revalidate even when the list, its length and its strings keep their identity."
-  (skip-unless (fboundp 'nucleo-completion-prepare-candidates))
+  (skip-unless (nucleo-completion--module-ready-p))
   (let* ((nucleo-completion--cache-minimum-candidates 1)
          (nucleo-completion--candidate-cache nil)
          (table (list (copy-sequence "foo") "bar")))
@@ -367,15 +286,15 @@
 
 (ert-deftest nucleo-completion-cache-current-properties-test ()
   "Reusing text must still return the current objects for duplicate rows."
-  (skip-unless (fboundp 'nucleo-completion-prepare-candidates))
+  (skip-unless (nucleo-completion--module-ready-p))
   (let ((nucleo-completion--cache-minimum-candidates 1)
         (nucleo-completion--candidate-cache nil))
-    (nucleo-completion--module-filter "ca" '("café" "café" "other") nil)
+    (nucleo-completion--module-results "ca" '("café" "café" "other") nil 0)
     (let* ((cache nucleo-completion--candidate-cache)
            (one (propertize "café" 'id 1))
            (two (propertize "café" 'id 2))
-           (hits (nucleo-completion--module-filter
-                  "cafe" (list one two "other") nil)))
+           (hits (car (nucleo-completion--module-results
+                      "cafe" (list one two "other") nil 0))))
       (should cache)
       (should (eq cache nucleo-completion--candidate-cache))
       (should (eq (car hits) one))
@@ -383,180 +302,172 @@
 
 (ert-deftest nucleo-completion-cache-options-test ()
   "Recompute rankings, scores, indices and language matches on every query."
-  (skip-unless (fboundp 'nucleo-completion-prepare-candidates))
+  (skip-unless (nucleo-completion--module-ready-p))
   (let* ((nucleo-completion--cache-minimum-candidates 1)
          (nucleo-completion--candidate-cache nil)
          (items '("kensaku" "検索結果" "kensaku-2" "café" "" "Kensaku"))
-         (entry #'nucleo-completion-candidates-with-options))
+         (groups '(("検索"))))
     (dolist (query '("kensaku" "ksk" "cafe"))
       (dolist (ties '(nil t))
-        (let* ((options (list nil ties ties (and ties '(("kensaku-2" . 1)))
-                              5 t '(("検索")) 'before t))
-               (expected (apply entry query items options)))
-          ;; Exercise both the first pass and a repeated scan for every option.
+        (let* ((nucleo-completion-sort-ties-by-length ties)
+               (nucleo-completion-sort-ties-alphabetically ties)
+               (nucleo-completion-regexp-only-match-priority 'before)
+               (ranks (and ties '(nil nil 1 nil nil nil)))
+               (expected (let ((nucleo-completion--cache-minimum-candidates 100))
+                           (nucleo-completion--module-results query items nil 5 t ranks groups t))))
           (setq nucleo-completion--candidate-cache nil)
           (dotimes (_ 2)
             (should (equal-including-properties
-                     (apply #'nucleo-completion--scan-native-candidates
-                            entry query items options)
+                     (nucleo-completion--module-results query items nil 5 t ranks groups t)
                      expected))
             (should nucleo-completion--candidate-cache)))))))
 
 (ert-deftest nucleo-completion-cache-frozen-strings-test ()
-  "Keep independent text and exact row boundaries without retaining properties."
-  (let* ((text (copy-sequence "a\0b"))
+  "A cache request owns the text, but not the display properties."
+  (let* ((text (propertize "a\0b" 'location (current-buffer)))
          (values (vector "" text "検索" "" "end"))
-         (original (copy-sequence values))
-         (nucleo-completion--native-cache-scan nil)
          (nucleo-completion--cache-max-bytes 12)
-         (calls 0))
-    (put-text-property 1 2 'location (current-buffer) text)
-    (cl-letf (((symbol-function 'nucleo-completion-prepare-candidates-sized)
-               (lambda (strings longest)
-                 (cl-incf calls)
-                 (should (= longest (string-bytes "検索")))
-                 (should (equal strings original))
-                 'native)))
-      (let* ((cache (nucleo-completion--build-candidate-cache values))
-             (saved (car cache)))
-        (should (eq (cdr cache) 'native))
-        (should-not (eq saved values))
-        (should-not (text-properties-at 1 (aref saved 1)))
-        (should (eq (get-text-property 1 'location text) (current-buffer)))
-        (aset text 0 ?z)
-        (aset values 2 "changed")
-        (should (equal saved ["" "a\0b" "検索" "" "end"]))
-        (should-not (nucleo-completion--build-candidate-cache values))
-        (should (= calls 1))))))
+         (request (nucleo-completion--build-candidate-cache values))
+         (saved (aref request 0)))
+    (should-not (aref request 1))
+    (should-not (eq saved values))
+    (should-not (text-properties-at 1 (aref saved 1)))
+    (should (eq (get-text-property 1 'location text) (current-buffer)))
+    (aset text 0 ?z)
+    (aset values 2 "changed")
+    (should (equal saved ["" "a\0b" "検索" "" "end"]))
+    (should-not (nucleo-completion--build-candidate-cache values))))
 
 (ert-deftest nucleo-completion-cache-row-boundaries-test ()
   "Moving a character across adjacent rows invalidates equal concatenated text."
-  (skip-unless (fboundp 'nucleo-completion-prepare-candidates))
+  (skip-unless (nucleo-completion--module-ready-p))
   (let ((nucleo-completion--cache-minimum-candidates 1)
         (nucleo-completion--candidate-cache nil)
         (items (list "foo" "bar")))
-    (should (equal (nucleo-completion--module-filter "foo" items nil) '("foo")))
+    (should (equal (car (nucleo-completion--module-results "foo" items nil 0)) '("foo")))
     (setcar items "fo")
     (setcar (cdr items) "obar")
-    (should-not (nucleo-completion--module-filter "foo" items nil))
-    (should (equal (nucleo-completion--module-filter "ob" items nil) '("obar")))))
+    (should-not (car (nucleo-completion--module-results "foo" items nil 0)))
+    (should (equal (car (nucleo-completion--module-results "ob" items nil 0)) '("obar")))))
 
-(ert-deftest nucleo-completion-cache-sized-copy-test ()
-  "Buffered copies preserve boundaries, scores and positions, including empty rows."
-  (skip-unless (fboundp 'nucleo-completion-prepare-candidates-sized))
+(ert-deftest nucleo-completion-cache-string-boundaries-test ()
+  "Frozen strings preserve boundaries, scores and positions, including empty rows."
+  (skip-unless (nucleo-completion--module-ready-p))
   (let* ((items (list "" "a\0b" "ab\0" "検索-123.txt" "café.txt"
                       (concat (make-string 8192 ?a) "z") "" "検索-123.txt"))
-         (values (vconcat items))
-         (bytes (apply #'max (mapcar #'string-bytes items)))
-         (cache (nucleo-completion-prepare-candidates-sized values bytes))
-         (legacy (nucleo-completion-prepare-candidates values)))
+         (nucleo-completion--candidate-cache nil))
     (dolist (query '("ab" "検索" "cafe" "az"))
-      (let ((expected (nucleo-completion-candidates
-                       query items nil t t 10 t)))
-        (dolist (snapshot (list cache legacy))
-          (should (equal-including-properties
-                   (nucleo-completion-candidates
-                    query (cons snapshot values) nil t t 10 t)
-                   expected)))))))
+      (let ((expected (let ((nucleo-completion--cache-minimum-candidates 100))
+                        (nucleo-completion--module-results query items nil 10 t)))
+            (nucleo-completion--cache-minimum-candidates 1))
+        (should (equal-including-properties
+                 (nucleo-completion--module-results query items nil 10 t) expected))))))
 
-(ert-deftest nucleo-completion-cache-old-builder-test ()
-  "Older native modules can still prepare a snapshot without a byte count."
-  (skip-unless (fboundp 'nucleo-completion-prepare-candidates))
-  (let ((nucleo-completion--native-cache-scan nil)
-        (nucleo-completion--cache-minimum-candidates 1)
-        (nucleo-completion--candidate-cache nil))
-    (cl-letf (((symbol-function 'nucleo-completion-prepare-candidates-sized) nil))
-      (should (equal (nucleo-completion--module-filter
-                      "ca" '("café" "other") nil) '("café")))
-      (should nucleo-completion--candidate-cache))))
+(ert-deftest nucleo-completion-cache-multilingual-scan-test ()
+  "First and repeated scans must return the same rows and metadata as a live scan."
+  (skip-unless (nucleo-completion--module-ready-p))
+  (let* ((nucleo-completion--cache-minimum-candidates 1)
+         (nucleo-completion--candidate-cache nil)
+         (word (propertize "検索X" 'id 1))
+         (items (list "" "a\0b" "ab\0" word "é" "👩‍💻" "検索" "" ""
+                      "漢字\ufe0f" "漢字\u0301" "é.txt" "検\r\nfile" "漢\u0600abc"
+                      "foo㐀䶿一鿿~" "検索abc\tdef" "検索-00000.txt")))
+    (dolist (query '("検索" "ab" "e" "👩" "漢" "txt" "file" "foo" "abc"))
+      (let ((expected (let ((nucleo-completion--cache-minimum-candidates 100))
+                        (nucleo-completion--module-results query items nil 20 t))))
+        (setq nucleo-completion--candidate-cache nil)
+        (dotimes (_ 2)
+          (should (equal-including-properties
+                   (nucleo-completion--module-results query items nil 20 t)
+                   expected)))))
+    (should nucleo-completion--candidate-cache)
+    (aset word 2 ?Y)
+    (should-not (car (nucleo-completion--module-results "検索X" items nil 0)))
+    (should (eq word (caar (nucleo-completion--module-results "検索Y" items nil 0))))))
 
 (ert-deftest nucleo-completion-cache-first-scan-test ()
   "Score the first query without a separate preparation or a cached hit list."
-  (skip-unless nucleo-completion--native-cache-scan)
+  (skip-unless (nucleo-completion--module-ready-p))
   (let ((nucleo-completion--cache-minimum-candidates 1)
         (nucleo-completion--candidate-cache nil)
         (items (list (propertize "foo" 'id 1) (propertize "bar" 'id 2))))
-    (cl-letf (((symbol-function 'nucleo-completion-prepare-candidates-sized)
-               (lambda (&rest _) (ert-fail "Unexpected separate build")))
-              ((symbol-function 'nucleo-completion-prepare-candidates)
-               (lambda (&rest _) (ert-fail "Unexpected legacy build"))))
-      (should-not (nucleo-completion--module-filter "xyz" items nil))
-      (let ((cache nucleo-completion--candidate-cache))
-        (should (eq (type-of (cdr cache)) 'user-ptr))
-        (should (eq (car (nucleo-completion--module-filter "ba" items nil))
-                    (cadr items)))
-        (should (eq cache nucleo-completion--candidate-cache))
-        (setcar items (propertize "baz" 'id 3))
-        (should (eq (car (nucleo-completion--module-filter "baz" items nil))
-                    (car items)))
-        (should-not (eq cache nucleo-completion--candidate-cache))))))
+    (should-not (car (nucleo-completion--module-results "xyz" items nil 0)))
+    (let ((cache nucleo-completion--candidate-cache))
+      (should (eq (type-of (cdr cache)) 'user-ptr))
+      (should (eq (caar (nucleo-completion--module-results "ba" items nil 0))
+                  (cadr items)))
+      (should (eq cache nucleo-completion--candidate-cache))
+      (setcar items (propertize "baz" 'id 3))
+      (should (eq (caar (nucleo-completion--module-results "baz" items nil 0))
+                  (car items)))
+      (should-not (eq cache nucleo-completion--candidate-cache)))))
 
 (ert-deftest nucleo-completion-cache-interrupted-bundle-test ()
   "Cancellation after all rows were scored must preserve the previous cache."
-  (skip-unless nucleo-completion--native-cache-scan)
+  (skip-unless (nucleo-completion--module-ready-p))
   (let ((nucleo-completion--cache-minimum-candidates 1)
         (nucleo-completion--candidate-cache nil)
         (calls 0))
-    (nucleo-completion--module-filter "old" '("old") nil)
+    (nucleo-completion--module-results "old" '("old") nil 0)
     (let ((old nucleo-completion--candidate-cache))
       ;; With fewer than 256 candidates the second poll is after the scan.
       (cl-letf (((symbol-function 'input-pending-p)
                  (lambda (&optional _) (= 2 (cl-incf calls)))))
         (should (nucleo-completion--bundle-interrupted-p
-                 (nucleo-completion--call-module "new" '("new") nil 0 nil))))
+                 (nucleo-completion--module-results "new" '("new") nil 0 nil))))
       (should (eq old nucleo-completion--candidate-cache)))))
 
 (ert-deftest nucleo-completion-cache-unsupported-groups-test ()
   "A declined native regexp must leave no half-built snapshot."
-  (skip-unless nucleo-completion--native-cache-scan)
+  (skip-unless (nucleo-completion--module-ready-p))
   (let ((nucleo-completion--cache-minimum-candidates 1)
         (nucleo-completion--candidate-cache nil))
-    (should (eq (nucleo-completion--call-module
+    (should (eq (nucleo-completion--module-results
                  "foo" '("foo") nil 0 nil nil '(("\\(")))
                 'nucleo-completion-unsupported-regexp))
     (should-not nucleo-completion--candidate-cache)
-    (should (equal (nucleo-completion--module-filter "fo" '("foo") nil) '("foo")))
+    (should (equal (car (nucleo-completion--module-results "fo" '("foo") nil 0)) '("foo")))
     (should nucleo-completion--candidate-cache)))
 
 (ert-deftest nucleo-completion-cache-interrupted-build-test ()
   "A cancelled build leaves the previous complete snapshot intact."
-  (skip-unless (fboundp 'nucleo-completion-prepare-candidates))
+  (skip-unless (nucleo-completion--module-ready-p))
   (let ((nucleo-completion--cache-minimum-candidates 1)
         (nucleo-completion--candidate-cache nil)
         (items (make-list 600 "other"))
         (calls 0))
-    (nucleo-completion--module-filter "old" '("old") nil)
+    (nucleo-completion--module-results "old" '("old") nil 0)
     (let ((old nucleo-completion--candidate-cache))
       (cl-letf (((symbol-function 'input-pending-p)
                  (lambda (&optional _) (> (cl-incf calls) 1))))
         (should (eq (catch 'nucleo-completion-interrupted
-                      (nucleo-completion--module-filter "ot" items nil))
+                      (nucleo-completion--module-completion-results "" "ot" items nil 0 nil))
                     nucleo-completion--interrupted-sentinel)))
       (should (eq old nucleo-completion--candidate-cache))
-      (should (= 600 (length (nucleo-completion--module-filter "ot" items nil)))))))
+      (should (= 600 (length (car (nucleo-completion--module-results "ot" items nil 0))))))))
 
 (ert-deftest nucleo-completion-cache-size-limits-test ()
-  (skip-unless (fboundp 'nucleo-completion-prepare-candidates))
+  (skip-unless (nucleo-completion--module-ready-p))
   (let ((nucleo-completion--cache-minimum-candidates 2)
         (nucleo-completion--cache-max-candidates 3)
         (nucleo-completion--cache-max-bytes 4)
         (nucleo-completion--candidate-cache nil))
     (dolist (items '(("a") ("a" "b" "c" "d") ("検索" "a")))
-      (should (eq items (nucleo-completion--native-candidates items 'nucleo-completion-candidates)))
+      (should (eq items (nucleo-completion--native-candidates items)))
       (should-not nucleo-completion--candidate-cache))
-    (should (equal (nucleo-completion--module-filter "a" '("a" "b") nil) '("a")))
+    (should (equal (car (nucleo-completion--module-results "a" '("a" "b") nil 0)) '("a")))
     (should nucleo-completion--candidate-cache)))
 
 (ert-deftest nucleo-completion-cache-minibuffer-cleanup-test ()
-  (skip-unless (fboundp 'nucleo-completion-prepare-candidates))
+  (skip-unless (nucleo-completion--module-ready-p))
   (let ((nucleo-completion--cache-minimum-candidates 1)
         (nucleo-completion--candidate-cache nil))
-    (nucleo-completion--module-filter "outer" '("outer") nil)
+    (nucleo-completion--module-results "outer" '("outer") nil 0)
     (let ((outer nucleo-completion--candidate-cache))
       (with-temp-buffer
         (cl-letf (((symbol-function 'minibufferp) (lambda (&optional _) t)))
           (let ((minibuffer-exit-hook nil))
-            (nucleo-completion--module-filter "inner" '("inner") nil)
+            (nucleo-completion--module-results "inner" '("inner") nil 0)
             (should (local-variable-p 'nucleo-completion--candidate-cache))
             (should-not (eq outer nucleo-completion--candidate-cache))
             (run-hooks 'minibuffer-exit-hook)
@@ -567,8 +478,8 @@
   (unless (nucleo-completion--module-ready-p)
     (ert-skip "Rust module is not available"))
   (let ((completion-ignore-case nil))
-    (should (equal (nucleo-completion--module-filter
-                    "fb" '("foobar" "fxxx" "foo-baz" "" "fb") nil)
+    (should (equal (car (nucleo-completion--module-results
+                        "fb" '("foobar" "fxxx" "foo-baz" "" "fb") nil 0))
                    '("fb" "foo-baz" "foobar")))))
 
 (ert-deftest nucleo-completion-native-module-interrupts-candidate-list-build-test ()
@@ -580,8 +491,8 @@
                (lambda (&optional _check-timers)
                  (setq calls (1+ calls))
                  (>= calls 6))))
-      (let ((bundle (nucleo-completion-candidates
-                     "a" candidates nil nil nil 0 nil)))
+      (let ((bundle (nucleo-completion-scan
+                     "a" candidates nil nil nil 0 nil nil nil nil nil)))
         (should (nucleo-completion--bundle-interrupted-p bundle))
         (should (= calls 6))))))
 
@@ -593,11 +504,11 @@
     (cl-letf (((symbol-function 'input-pending-p)
                (lambda (&optional _check-timers)
                  (setq calls (1+ calls))
-                 (>= calls 7))))
-      (let ((bundle (nucleo-completion-candidates
-                     "a" candidates nil nil nil 300 nil)))
+                 (>= calls 5))))
+      (let ((bundle (nucleo-completion-scan
+                     "a" candidates nil nil nil 300 nil nil nil nil nil)))
         (should (nucleo-completion--bundle-interrupted-p bundle))
-        (should (= calls 7))))))
+        (should (= calls 5))))))
 
 (ert-deftest nucleo-completion-native-module-interrupts-full-score-build-test ()
   (unless (nucleo-completion--module-ready-p)
@@ -607,11 +518,11 @@
     (cl-letf (((symbol-function 'input-pending-p)
                (lambda (&optional _check-timers)
                  (setq calls (1+ calls))
-                 (>= calls 8))))
-      (let ((bundle (nucleo-completion-candidates
-                     "a" candidates nil nil nil 0 t)))
+                 (>= calls 5))))
+      (let ((bundle (nucleo-completion-scan
+                     "a" candidates nil nil nil 0 t nil nil nil nil)))
         (should (nucleo-completion--bundle-interrupted-p bundle))
-        (should (= calls 8))))))
+        (should (= calls 5))))))
 
 (ert-deftest nucleo-completion-native-module-score-property-test ()
   (unless (nucleo-completion--module-ready-p)
@@ -626,28 +537,20 @@
                     (copy-sequence candidate))
                    score))))
 
-(ert-deftest nucleo-completion-module-completion-results-ensures-scores-once-test ()
+(ert-deftest nucleo-completion-scores-stay-aligned-test ()
   (let ((completion-ignore-case nil)
-        (calls 0)
-        (original-ensure
-         (symbol-function 'nucleo-completion--ensure-score-properties)))
-    (cl-letf (((symbol-function 'nucleo-completion-candidates)
-               (lambda (_needle _candidates _ignore-case _by-length
-                                _alphabetically _limit
-                                &optional return-all-scores)
-                 (list '("foo" "fob")
-                       nil
-                       (when return-all-scores '(100 50)))))
-              ((symbol-function 'nucleo-completion--ensure-score-properties)
-               (lambda (bundle)
-                 (setq calls (1+ calls))
-                 (funcall original-ensure bundle))))
-      (pcase-let ((`(,all ,_bundle ,_top-info ,_full-scores)
-                   (nucleo-completion--legacy-module-completion-results
-                    "" "fo" '("foo" "fob") nil 0 t)))
-        (should (equal (nucleo-completion-tests--plain all)
-                       '("foo" "fob")))
-        (should (= calls 1))))))
+        (candidates (list (propertize "foo" 'id 1) "fob")))
+    (cl-letf (((symbol-function 'nucleo-completion-scan)
+               (lambda (&rest _) (list candidates nil '(100 50)))))
+      (pcase-let ((`(,all ,top ,scores)
+                   (nucleo-completion--module-completion-results
+                    "" "fo" candidates nil 0 t)))
+        (should (equal all candidates))
+        (should-not top)
+        (should (equal scores '(100 50)))
+        (should (equal (mapcar #'nucleo-completion--candidate-score all) scores))
+        (should (eq (get-text-property 0 'id (car all)) 1))
+        (should-not (nucleo-completion--candidate-score (car candidates)))))))
 
 (ert-deftest nucleo-completion-native-module-version-test ()
   (unless (nucleo-completion--module-ready-p)
@@ -656,7 +559,7 @@
                  nucleo-completion-required-module-version)))
 
 (ert-deftest nucleo-completion-native-module-history-sort-test ()
-  (unless (nucleo-completion--module-supports-history-p)
+  (unless (nucleo-completion--module-ready-p)
     (ert-skip "Rust module with history sorting is not available"))
   (let ((bundle (nucleo-completion--module-results
                  "a" '("ab" "aa" "ba") nil 0 nil '(1 0 nil))))
@@ -664,10 +567,10 @@
                    '("aa" "ab" "ba")))))
 
 (ert-deftest nucleo-completion-native-module-short-history-ranks-test ()
-  (unless (nucleo-completion--module-supports-history-p)
+  (unless (nucleo-completion--module-ready-p)
     (ert-skip "Rust module with history sorting is not available"))
-  (let ((bundle (nucleo-completion-candidates-with-history
-                 "a" '("aa" "ab" "ac") nil nil nil '(1 0) 0 t)))
+  (let ((bundle (nucleo-completion-scan
+                 "a" '("aa" "ab" "ac") nil nil nil 0 t '(1 0) nil nil nil)))
     (should (equal (nucleo-completion--bundle-candidates bundle)
                    '("ab" "aa" "ac")))))
 
@@ -676,10 +579,10 @@
         (nucleo-completion-max-highlighted-completions -10))
     (cl-letf (((symbol-function 'nucleo-completion--module-ready-p)
                (lambda () t))
-              ((symbol-function 'nucleo-completion-candidates)
+              ((symbol-function 'nucleo-completion-scan)
                (lambda (_needle _candidates _ignore-case _by-length
                                 _alphabetically limit
-                                &optional return-all-scores)
+                                return-all-scores &rest _options)
                  (should (= limit 0))
                  (nucleo-completion-tests--bundle '(("fb" 100 nil))
                                                   return-all-scores))))
@@ -696,10 +599,10 @@
         (long-miss "foo-xxx"))
     (cl-letf (((symbol-function 'nucleo-completion--module-ready-p)
                (lambda () t))
-              ((symbol-function 'nucleo-completion-candidates)
+              ((symbol-function 'nucleo-completion-scan)
                (lambda (_needle candidates _ignore-case _by-length
                                 _alphabetically _limit
-                                &optional return-all-scores)
+                                return-all-scores &rest _options)
                  (should (equal candidates (list long-match "fb" long-miss)))
                  (nucleo-completion-tests--bundle `(("fb" 100 (0 1))
                                                     (,long-match 10 (0 4)))
@@ -776,191 +679,53 @@
       (should-not (completion-all-completions "^Foo" table nil 4))
       (should-not (completion-all-completions "Foo$" table nil 4)))))
 
-(ert-deftest nucleo-completion-native-regexp-groups-integration-test ()
-  "Native extras, including an empty list, bypass the Lisp scan."
-  (dolist (extras '(nil ("日本語")))
-    (let ((nucleo-completion--native-regexp-minimum-candidates 1)
-          (nucleo-completion-languages '(japanese))
-          (nucleo-completion-regexp-functions nil)
-          (completion-ignore-case nil)
-          (nucleo-completion-regexp-only-match-priority 'before))
-      (cl-letf (((symbol-function 'nucleo-completion--module-ready-p) (lambda () t))
-                ((symbol-function 'nucleo-completion--history-ranking) (lambda (&rest _) nil))
-                ((symbol-function 'nucleo-completion--regexp-only-regexp-groups)
-                 (lambda (_) '(("日本語"))))
-                ((symbol-function 'nucleo-completion--regexp-only-candidates)
-                 (lambda (&rest _) (error "Unexpected Lisp scan")))
-                ((symbol-function 'nucleo-completion-candidates-with-regexp-groups)
-                 (lambda (_needle _all _case _length _alpha _history _limit scores groups)
-                   (should (equal groups '(("日本語"))))
-                   (list '("nihon") '(("nihon" 10 (0))) (and scores '(10)) extras))))
-        (let* ((result (nucleo-completion--legacy-module-completion-results
-                        "" "nihon" '("nihon" "日本語") t 1 t))
-               (bundle (nth 1 result)))
-          (should (equal (nucleo-completion-tests--plain (car bundle))
-                         (append extras '("nihon"))))
-          (should (equal (nth 2 bundle) (if extras '(10 10) '(10)))))))))
+(ert-deftest nucleo-completion-native-regexp-groups-empty-test ()
+  "A successful scan with no extra matches must not repeat the Lisp scan."
+  (cl-letf (((symbol-function 'nucleo-completion--language-scan-groups) (lambda (&rest _) '(("日本"))))
+            ((symbol-function 'nucleo-completion-scan)
+             (lambda (&rest args)
+               (should (equal (nth 8 args) '(("日本"))))
+               '(("nihon") nil nil (0 . 1))))
+            ((symbol-function 'nucleo-completion--regexp-only-candidates)
+             (lambda (&rest _) (ert-fail "Unexpected Lisp scan"))))
+    (should (equal (nucleo-completion--module-completion-results
+                    "" "nihon" '("nihon" "other") t 0 nil)
+                   '(("nihon") nil nil)))))
 
-(ert-deftest nucleo-completion-native-regexp-groups-unsupported-falls-back-test ()
-  (let ((nucleo-completion--native-regexp-minimum-candidates 1)
-        (nucleo-completion-languages '(japanese))
-        (nucleo-completion-regexp-functions nil)
-        (completion-ignore-case nil)
-        (calls nil))
-    (cl-letf (((symbol-function 'nucleo-completion--module-ready-p) (lambda () t))
-              ((symbol-function 'nucleo-completion--history-ranking) (lambda (&rest _) nil))
-              ((symbol-function 'nucleo-completion--regexp-only-regexp-groups) (lambda (_) '(("x"))))
-              ((symbol-function 'nucleo-completion-candidates-with-regexp-groups)
-               (lambda (&rest _) (push 'native calls) 'nucleo-completion-unsupported-regexp))
-              ((symbol-function 'nucleo-completion-candidates)
-               (lambda (&rest _) (push 'legacy calls) (list nil nil nil)))
-              ((symbol-function 'nucleo-completion--regexp-only-candidates)
-               (lambda (&rest _) (push 'scan calls) '("x"))))
-      (should (equal (car (nucleo-completion--legacy-module-completion-results
-                           "" "x" '("x") t 0 nil)) '("x")))
-      (should (equal calls '(scan legacy native))))))
-
-(ert-deftest nucleo-completion-native-regexp-groups-guards-test ()
-  (dolist (settings '((nil nil nil) ((japanese) (identity) nil) ((japanese) nil t)))
-    (let ((nucleo-completion--native-regexp-minimum-candidates 1)
-          (nucleo-completion-languages (nth 0 settings))
-          (nucleo-completion-regexp-functions (nth 1 settings))
-          (completion-ignore-case (nth 2 settings)))
-      (cl-letf (((symbol-function 'nucleo-completion--module-ready-p) (lambda () t))
-                ((symbol-function 'nucleo-completion--history-ranking) (lambda (&rest _) nil))
-                ((symbol-function 'nucleo-completion-candidates-with-regexp-groups)
-                 (lambda (&rest _) (error "Unexpected native regexp call")))
-                ((symbol-function 'nucleo-completion-candidates) (lambda (&rest _) (list nil nil nil)))
-                ((symbol-function 'nucleo-completion--regexp-only-candidates) (lambda (&rest _) nil)))
-        (nucleo-completion--legacy-module-completion-results "" "x" '("x") t 0 nil)))))
-
-(ert-deftest nucleo-completion-native-regexp-groups-restores-extra-test ()
-  (let* ((tofu (string #x3fff80))
-         (first (propertize (concat "日本" tofu) 'source 1))
-         (second (propertize (concat "日本" tofu tofu) 'source 2))
-         (nucleo-completion-scrub-non-unicode-candidates t))
-    (pcase-let* ((`(,cleaned . ,map)
-                  (nucleo-completion--scrub-candidates (list first second) t))
-                 (bundle (list nil nil nil (mapcar #'copy-sequence cleaned))))
-      (nucleo-completion--restore-bundle-candidates bundle map)
-      (should (eq (nth 0 (nth 3 bundle)) first))
-      (should (eq (nth 1 (nth 3 bundle)) second)))))
-
-(ert-deftest nucleo-completion-native-regexp-groups-scrub-falls-back-test ()
-  (let* ((candidate (concat "日" (string #x3fff80) "本"))
-         (nucleo-completion--native-regexp-minimum-candidates 1)
-         (nucleo-completion-languages '(japanese))
-         (nucleo-completion-regexp-functions nil)
-         (nucleo-completion-scrub-non-unicode-candidates t)
-         (completion-ignore-case nil))
-    (cl-letf (((symbol-function 'nucleo-completion--module-ready-p) (lambda () t))
-              ((symbol-function 'nucleo-completion--history-ranking) (lambda (&rest _) nil))
-              ((symbol-function 'nucleo-completion--regexp-only-regexp-groups)
-               (lambda (_needle &optional _matcher) '(("日本"))))
-              ((symbol-function 'nucleo-completion-candidates-with-regexp-groups)
-               (lambda (&rest _) (error "Scrubbed regexp scan is unsafe")))
-              ((symbol-function 'nucleo-completion-candidates) (lambda (&rest _) (list nil nil nil))))
-      (should-not (car (nucleo-completion--legacy-module-completion-results
-                        "" "nihon" (list candidate) t 0 nil))))))
-
-(ert-deftest nucleo-completion-native-regexp-groups-interrupted-test ()
-  (let ((nucleo-completion--native-regexp-minimum-candidates 1)
-        (nucleo-completion-languages '(japanese))
-        (nucleo-completion-regexp-functions nil)
-        (completion-ignore-case nil))
-    (cl-letf (((symbol-function 'nucleo-completion--module-ready-p) (lambda () t))
-              ((symbol-function 'nucleo-completion--history-ranking) (lambda (&rest _) nil))
-              ((symbol-function 'nucleo-completion--regexp-only-regexp-groups) (lambda (_) '(("x"))))
-              ((symbol-function 'nucleo-completion-candidates-with-regexp-groups)
-               (lambda (&rest _) (list nucleo-completion--interrupted-sentinel nil nil nil))))
-      (should (eq (catch 'nucleo-completion-interrupted
-                    (nucleo-completion--legacy-module-completion-results "" "x" '("x") t 0 nil))
-                  nucleo-completion--interrupted-sentinel)))))
-
-(ert-deftest nucleo-completion-native-regexp-groups-match-legacy-test ()
-  "Built-in expansion produces the same bundles as the Lisp scan."
-  (skip-unless (and (nucleo-completion--module-ready-p)
-                    (fboundp 'nucleo-completion-candidates-with-regexp-groups)
-                    (fboundp 'nucleo-completion-migemo-regexp)
-                    (fboundp 'nucleo-completion-pinyin-regexp)
-                    (fboundp 'nucleo-completion-hangul-regexp)))
-  (let ((nucleo-completion-regexp-functions nil)
-        (completion-ignore-case nil))
-    (dolist (case '(((japanese) "nihon txt" ("日本.txt" "nihon.txt" "日本.org" "日本\ntxt"))
-                    ((chinese) "zhongg" ("中国" "zhongg" "中\n国" "中國"))
-                    ((korean) "ㄱㅅ" ("감사" "가수" "나무" "ㄱㅅ"))))
-      (let ((nucleo-completion--native-regexp-minimum-candidates 1)
-            (nucleo-completion-languages (nth 0 case))
-            (needle (nth 1 case))
-            (all (nth 2 case)))
-        (dolist (priority '(before after non-ascii))
-          (dolist (scores '(nil t))
-            (let* ((nucleo-completion-regexp-only-match-priority priority)
-                   (legacy (cl-letf (((symbol-function 'nucleo-completion-candidates-with-regexp-groups)
-                                      (lambda (&rest _) 'nucleo-completion-unsupported-regexp)))
-                             (nucleo-completion--legacy-module-completion-results "" needle all t 5 scores)))
-                   (native (nucleo-completion--legacy-module-completion-results "" needle all t 5 scores)))
-              (should (equal-including-properties legacy native)))))))))
-
-(ert-deftest nucleo-completion-native-regexp-groups-small-list-test ()
-  "Small lists avoid the cost of compiling native regexps."
-  (let ((nucleo-completion-languages '(japanese))
-        (nucleo-completion-regexp-functions nil)
-        (nucleo-completion--native-regexp-minimum-candidates 3)
-        (completion-ignore-case nil))
-    (cl-letf (((symbol-function 'nucleo-completion--module-ready-p) (lambda () t))
-              ((symbol-function 'nucleo-completion--history-ranking) (lambda (&rest _) nil))
-              ((symbol-function 'nucleo-completion-candidates-with-regexp-groups)
-               (lambda (&rest _) (error "Unexpected native regexp compilation")))
-              ((symbol-function 'nucleo-completion-candidates)
-               (lambda (&rest _) (list '("x") nil nil)))
-              ((symbol-function 'nucleo-completion--regexp-only-candidates)
-               (lambda (&rest _) '("日本"))))
-      (should (equal (car (nucleo-completion--legacy-module-completion-results
-                           "" "x" '("x" "日本") t 0 nil))
-                     '("日本" "x"))))))
+(ert-deftest nucleo-completion-native-regexp-groups-scrub-test ()
+  "Stripping a marker must not create a false regexp match."
+  (let ((nucleo-completion-scrub-non-unicode-candidates t)
+        (marked (concat "a" (string #x200001) "b")))
+    (cl-letf (((symbol-function 'nucleo-completion-scan)
+               (lambda (&rest _) (ert-fail "Unsafe grouped scan"))))
+      (should (eq (nucleo-completion--module-results "x" (list marked) nil 0 nil nil '(("ab")))
+                  'nucleo-completion-unsupported-regexp)))))
 
 (ert-deftest nucleo-completion-native-fuzzy-duplicate-order-test ()
   "Both tie settings preserve distinct strings across a long run of misses."
-  (skip-unless (fboundp 'nucleo-completion-candidates))
+  (skip-unless (fboundp 'nucleo-completion-scan))
   (let* ((first (propertize "kensaku cafe" 'source 1))
          (second (propertize "kensaku cafe" 'source 2))
          (candidates (append (list first) (make-list 300 "other") (list second))))
     (dolist (query '("kensaku cafe" "cafe kensaku"))
       (dolist (ties '(nil t))
-        (let ((matches (car (nucleo-completion-candidates
-                             query candidates nil ties ties 0 nil))))
+        (let ((matches (car (nucleo-completion-scan
+                             query candidates nil ties ties 0 nil nil nil nil nil))))
           (should (= (length matches) 2))
           (should (eq first (car matches)))
           (should (eq second (cadr matches))))))))
 
 (ert-deftest nucleo-completion-native-regexp-groups-history-and-identity-test ()
-  (skip-unless (fboundp 'nucleo-completion-candidates-with-regexp-groups))
+  (skip-unless (nucleo-completion--module-ready-p))
   (let* ((first (propertize "日本" 'source 1))
          (second (propertize "日本" 'source 2))
          (candidates (list "a_b" first "a-b" second))
-         (ranks '(1 nil 0 nil))
-         (legacy (nucleo-completion-candidates-with-history
-                  "ab" candidates nil t t ranks 2 t))
-         (native (nucleo-completion-candidates-with-regexp-groups
-                  "ab" candidates nil t t ranks 2 t '(("日本")))))
-    (should (equal-including-properties legacy (cl-subseq native 0 3)))
-    (should (eq first (car (nth 3 native))))
-    (should (eq second (cadr (nth 3 native))))))
-
-(ert-deftest nucleo-completion-native-regexp-groups-extra-build-interruption-test ()
-  (skip-unless (fboundp 'nucleo-completion-candidates-with-regexp-groups))
-  (let ((calls 0)
-        (candidates (make-list 600 "日本")))
-    (cl-letf (((symbol-function 'input-pending-p)
-               (lambda (&optional _check-timers)
-                 (setq calls (1+ calls))
-                 (>= calls 10))))
-      (should (nucleo-completion--bundle-interrupted-p
-               (nucleo-completion-candidates-with-regexp-groups
-                "no-match" candidates nil nil nil nil 0 nil '(("日本")))))
-      (should (= calls 10)))))
-
+         (bundle (nucleo-completion-scan "ab" candidates nil t t 2 t
+                        '(1 nil 0 nil) '(("日本")) 'after nil)))
+    (should (equal (car bundle) '("a-b" "a_b" "日本" "日本")))
+    (should (eq first (nth 2 (car bundle))))
+    (should (eq second (nth 3 (car bundle))))
+    (should (equal (nth 3 bundle) '(0 . 2)))))
 
 (defun nucleo-completion-tests--equal-with-properties (left right)
   "Compare nested LEFT and RIGHT, including string text properties."
@@ -971,9 +736,9 @@
               (nucleo-completion-tests--equal-with-properties (cdr left) (cdr right))))
         (t (equal left right))))
 
-(ert-deftest nucleo-completion-native-options-match-legacy-test ()
-  "Optimized history and regexp results retain the legacy bundle semantics."
-  (skip-unless (and (fboundp 'nucleo-completion-candidates-with-options)
+(ert-deftest nucleo-completion-native-merge-matches-lisp-test ()
+  "Optimized history and regexp results retain the lisp bundle semantics."
+  (skip-unless (and (fboundp 'nucleo-completion-scan)
                     (fboundp 'nucleo-completion-migemo-regexp)))
   (let* ((first (propertize "日本" 'source 1))
          (second (propertize "日本" 'source 2))
@@ -992,17 +757,17 @@
             (dolist (limit '(0 1 5))
               (let* ((nucleo-completion-regexp-only-match-priority priority)
                      (nucleo-completion-highlight-score-bands bands)
-                     (legacy (nucleo-completion--legacy-module-completion-results
+                     (lisp (nucleo-completion-tests--lisp-merge
                               "/tmp/" "nihon" all t limit scores))
                      (native (nucleo-completion--module-completion-results
                               "/tmp/" "nihon" all t limit scores)))
-                (should (nucleo-completion-tests--equal-with-properties legacy native))
+                (should (nucleo-completion-tests--equal-with-properties lisp native))
                 (unless bands
                   (should (memq first (car native)))
                   (should (memq second (car native))))))))))))
 
-(ert-deftest nucleo-completion-native-options-no-fuzzy-matches-test ()
-  (skip-unless (and (fboundp 'nucleo-completion-candidates-with-options)
+(ert-deftest nucleo-completion-native-scan-no-fuzzy-matches-test ()
+  (skip-unless (and (fboundp 'nucleo-completion-scan)
                     (fboundp 'nucleo-completion-migemo-regexp)))
   (let ((nucleo-completion--native-regexp-minimum-candidates 1)
         (nucleo-completion-languages '(japanese))
@@ -1018,78 +783,43 @@
                     (nucleo-completion-highlight-score-bands bands))
                 (should
                  (nucleo-completion-tests--equal-with-properties
-                  (nucleo-completion--legacy-module-completion-results
+                  (nucleo-completion-tests--lisp-merge
                    "" "nihon" all t limit scores)
                   (nucleo-completion--module-completion-results
                    "" "nihon" all t limit scores)))))))))))
 
-(ert-deftest nucleo-completion-native-options-corfu-history-test ()
-  (skip-unless (fboundp 'nucleo-completion-candidates-with-options))
-  (let ((nucleo-completion-sort-ties-by-history t)
-        (corfu-history-mode t)
-        (corfu-history '("a-b" "a_b"))
-        (all '("a_b" "a-b" "ab" "AB")))
-    (cl-letf (((symbol-function 'minibufferp) (lambda (&rest _) nil)))
-      (dolist (completion-ignore-case '(nil t))
-        (dolist (by-length '(nil t))
-          (dolist (alphabetically '(nil t))
-            (let ((nucleo-completion-sort-ties-by-length by-length)
-                  (nucleo-completion-sort-ties-alphabetically alphabetically))
-              (should (nucleo-completion-tests--equal-with-properties
-                       (nucleo-completion--legacy-module-completion-results
-                        "" "ab" all nil 2 t)
-                       (nucleo-completion--module-completion-results
-                        "" "ab" all nil 2 t))))))))))
+(ert-deftest nucleo-completion-native-scan-merged-score-order-test ()
+  "Promoted language hits share the best score and keep their own metadata."
+  (skip-unless (and (fboundp 'nucleo-completion-scan)
+                    (fboundp 'nucleo-completion-migemo-matcher)))
+  (let* ((nucleo-completion-sort-ties-by-history t)
+         (corfu-history-mode t)
+         (corfu-history '("nihon-b"))
+         (nucleo-completion--native-regexp-minimum-candidates 1)
+         (nucleo-completion-languages '(japanese))
+         (nucleo-completion-regexp-only-match-priority 'before)
+         (extra (propertize "日本" 'id 7))
+         (table (list "nihon-a" extra "nihon-b")))
+    (dolist (nucleo-completion-highlight-score-bands '(nil t))
+      (pcase-let ((`(,all ,top ,scores)
+                   (nucleo-completion--module-completion-results
+                    "" "nihon" table t 1 t)))
+        (should (equal all '("日本" "nihon-b" "nihon-a")))
+        (should (equal (mapcar #'car top) '("nihon-b")))
+        (should (= (length scores) 3))
+        (should (= (car scores) (cadr scores)))
+        (should (eq (get-text-property 0 'id (car all)) 7))
+        (should (equal (nucleo-completion--candidate-score (car all))
+                       (and nucleo-completion-highlight-score-bands (car scores))))
+        (should-not (nucleo-completion--candidate-score extra))))))
 
-(ert-deftest nucleo-completion-native-options-avoids-lisp-ranking-and-merge-test ()
-  (skip-unless (fboundp 'nucleo-completion-candidates-with-options))
-  (let ((nucleo-completion-sort-ties-by-history t)
-        (corfu-history-mode t)
-        (corfu-history '("ab"))
-        (nucleo-completion--native-regexp-minimum-candidates 1)
-        (nucleo-completion-languages '(japanese))
-        (nucleo-completion-regexp-functions nil)
-        (completion-ignore-case nil))
-    (cl-letf (((symbol-function 'minibufferp) (lambda (&rest _) nil))
-              ((symbol-function 'nucleo-completion--regexp-only-regexp-groups)
-               (lambda (_) '(("日本"))))
-              ((symbol-function 'nucleo-completion--history-ranking)
-               (lambda (&rest _) (error "Unexpected candidate history scan")))
-              ((symbol-function 'nucleo-completion--merge-regexp-only-matches)
-               (lambda (&rest _) (error "Unexpected Lisp merge"))))
-      (should (equal (car (nucleo-completion--module-completion-results
-                           "" "ab" '("ab" "日本") t 1 nil))
-                     '("日本" "ab"))))))
-
-(ert-deftest nucleo-completion-native-options-scrubbing-falls-back-test ()
-  (let ((nucleo-completion-scrub-non-unicode-candidates t)
-        (nucleo-completion-sort-ties-by-history t))
-    (cl-letf (((symbol-function 'nucleo-completion--module-ready-p) (lambda () t))
-              ((symbol-function 'nucleo-completion-candidates-with-options)
-               (lambda (&rest _) (error "Explicit scrubbing must use legacy path"))))
-      (should (eq (nucleo-completion--native-completion-results
-                   "" "a" '("a" "ab") nil 0 nil)
-                  'nucleo-completion-unsupported-regexp)))))
-
-(ert-deftest nucleo-completion-native-options-non-unicode-history-falls-back-test ()
-  (let ((rank-table (make-hash-table :test #'equal)))
-    (puthash (string #x3fff80) 0 rank-table)
-    (cl-letf (((symbol-function 'nucleo-completion--module-ready-p) (lambda () t))
-              ((symbol-function 'nucleo-completion--history-rank-table)
-               (lambda (_) rank-table))
-              ((symbol-function 'nucleo-completion-candidates-with-options)
-               (lambda (&rest _) (error "Non-Unicode history must use legacy path"))))
-      (should (eq (nucleo-completion--native-completion-results
-                   "" "a" '("a" "ab") nil 0 nil)
-                  'nucleo-completion-unsupported-regexp)))))
-
-(ert-deftest nucleo-completion-native-options-interrupted-test ()
+(ert-deftest nucleo-completion-native-scan-interrupted-test ()
   (let ((rank-table (make-hash-table :test #'equal)))
     (puthash "ab" 0 rank-table)
     (cl-letf (((symbol-function 'nucleo-completion--module-ready-p) (lambda () t))
               ((symbol-function 'nucleo-completion--history-rank-table)
                (lambda (_) rank-table))
-              ((symbol-function 'nucleo-completion-candidates-with-options)
+              ((symbol-function 'nucleo-completion-scan)
                (lambda (&rest _)
                  (list nucleo-completion--interrupted-sentinel nil nil))))
       (should (eq (catch 'nucleo-completion-interrupted
@@ -1097,23 +827,30 @@
                      "" "a" '("a" "ab") nil 0 nil))
                   nucleo-completion--interrupted-sentinel)))))
 
-(ert-deftest nucleo-completion-native-options-unicode-error-falls-back-test ()
+(ert-deftest nucleo-completion-native-scan-unicode-error-falls-back-test ()
+  "Reuse history and retry once with clean text, retaining the live candidate."
   (let ((rank-table (make-hash-table :test #'equal))
-        (candidate (concat "a" (string #x3fff80))))
-    (puthash "a" 0 rank-table)
-    (cl-letf (((symbol-function 'nucleo-completion--module-ready-p) (lambda () t))
-              ((symbol-function 'nucleo-completion--history-rank-table)
-               (lambda (_) rank-table))
-              ((symbol-function 'nucleo-completion-candidates-with-options)
-               (lambda (&rest _) (signal 'wrong-type-argument
-                                         (list 'unicode-string-p candidate))))
-              ((symbol-function 'nucleo-completion--legacy-module-completion-results)
-               (lambda (&rest _) 'legacy-result)))
-      (should (eq (nucleo-completion--module-completion-results
-                   "" "a" (list candidate "ab") nil 0 nil)
-                  'legacy-result)))))
+        (candidate (concat "a" (string #x3fff80)))
+        (nucleo-completion-scrub-non-unicode-candidates nil)
+        (lookups 0)
+        calls)
+    (puthash "ab" 0 rank-table)
+    (cl-letf (((symbol-function 'nucleo-completion--history-rank-table)
+               (lambda (_) (cl-incf lookups) rank-table))
+              ((symbol-function 'nucleo-completion-scan)
+               (lambda (_ input _case _length _alpha _limit _scores ranks &rest _args)
+                 (push (copy-sequence input) calls)
+                 (should (equal ranks '(nil 0)))
+                 (when (eq (car input) candidate)
+                   (signal 'wrong-type-argument (list 'unicode-string-p candidate)))
+                 (list input nil nil '(0 . 2)))))
+      (let ((bundle (nucleo-completion--module-completion-results
+                     "" "a" (list candidate "ab") nil 0 nil)))
+        (should (eq (caar bundle) candidate))
+        (should (= lookups 1))
+        (should (equal (nreverse calls) (list (list candidate "ab") '("a" "ab"))))))))
 
-(ert-deftest nucleo-completion-native-options-unsupported-regexp-retries-test ()
+(ert-deftest nucleo-completion-native-scan-unsupported-regexp-retries-test ()
   (let ((nucleo-completion--native-regexp-minimum-candidates 1)
         (nucleo-completion-languages '(japanese))
         (nucleo-completion-regexp-functions nil)
@@ -1123,78 +860,45 @@
               ((symbol-function 'nucleo-completion--history-rank-table) (lambda (_) nil))
               ((symbol-function 'nucleo-completion--regexp-only-regexp-groups)
                (lambda (_) '(("日本"))))
-              ((symbol-function 'nucleo-completion-candidates-with-options)
+              ((symbol-function 'nucleo-completion-scan)
                (lambda (&rest args)
                  (push (nth 8 args) calls)
                  (if (nth 8 args) 'nucleo-completion-unsupported-regexp
                    (list '("ab") nil nil))))
               ((symbol-function 'nucleo-completion--regexp-only-candidates)
-               (lambda (&rest _) '("日本")))
-              ((symbol-function 'nucleo-completion--legacy-module-completion-results)
-               (lambda (&rest _) (error "Should retry the new fuzzy API"))))
+               (lambda (&rest _) '("日本"))))
       (should (equal (car (nucleo-completion--module-completion-results
                            "" "ab" '("ab" "日本") t 0 nil))
                      '("日本" "ab")))
       (should (equal (nreverse calls) '((("日本")) nil))))))
 
-(ert-deftest nucleo-completion-native-options-history-decode-interruption-test ()
-  (skip-unless (fboundp 'nucleo-completion-candidates-with-options))
-  (let ((calls 0)
-        (history (cl-loop for i below 300 collect (cons (format "h%d" i) i))))
-    (cl-letf (((symbol-function 'input-pending-p)
-               (lambda (&optional _) (>= (cl-incf calls) 2))))
-      ;; The first check is at entry; the second is while decoding history.
-      (should (equal (nucleo-completion-candidates-with-options
-                      "a" '("a") nil nil nil history 0 nil nil 'before nil)
-                     (list nucleo-completion--interrupted-sentinel nil nil)))
-      (should (= calls 2)))))
-
-(ert-deftest nucleo-completion-native-options-extra-assembly-interruption-test ()
-  (skip-unless (fboundp 'nucleo-completion-candidates-with-options))
+(ert-deftest nucleo-completion-native-scan-extra-assembly-interruption-test ()
+  (skip-unless (fboundp 'nucleo-completion-scan))
   (let ((calls 0)
         (candidates (make-list 600 "日本")))
     (cl-letf (((symbol-function 'input-pending-p)
                (lambda (&optional _) (>= (cl-incf calls) 8))))
       ;; Checks 6 and 7 partition extras; check 8 builds their result list.
-      (should (equal (nucleo-completion-candidates-with-options
-                      "no-match" candidates nil nil nil nil 0 nil
+      (should (equal (nucleo-completion-scan
+                      "no-match" candidates nil nil nil 0 nil nil
                       '(("日本")) 'before nil)
                      (list nucleo-completion--interrupted-sentinel nil nil)))
       (should (= calls 8)))))
 
-(ert-deftest nucleo-completion-native-options-non-unicode-real-fallback-test ()
-  (skip-unless (fboundp 'nucleo-completion-candidates-with-options))
+(ert-deftest nucleo-completion-native-non-unicode-history-test ()
+  "History ranks distinguish candidates even when their clean text is identical."
+  (skip-unless (nucleo-completion--module-ready-p))
   (let* ((first (concat "same" (string #x200004)))
          (second (concat "same" (string #x200005)))
-         (all (list first second "same"))
          (nucleo-completion-sort-ties-by-history t)
-         (minibuffer-history-variable 'nucleo-completion-tests-history)
-         (nucleo-completion-scrub-non-unicode-candidates nil)
-         (nucleo-completion--force-scrub-non-unicode-candidates nil)
-         (completion-ignore-case nil))
-    (cl-letf (((symbol-function 'minibufferp) (lambda (&rest _) t)))
-      ;; The first case rejects history keys; the second reaches the module's
-      ;; Unicode encoder before retrying through the scrub-capable legacy path.
-      (dolist (nucleo-completion-tests-history
-               (list (list second first) '("same")))
-        (should (nucleo-completion-tests--equal-with-properties
-                 (nucleo-completion--legacy-module-completion-results
-                  "" "same" all nil 2 nil)
-                 (nucleo-completion--module-completion-results
-                  "" "same" all nil 2 nil)))))))
-
-(ert-deftest nucleo-completion-native-options-unavailable-falls-back-test ()
-  (let ((original-fboundp (symbol-function 'fboundp)))
-    (cl-letf (((symbol-function 'nucleo-completion--module-ready-p) (lambda () t))
-              ((symbol-function 'fboundp)
-               (lambda (symbol)
-                 (and (not (eq symbol 'nucleo-completion-candidates-with-options))
-                      (funcall original-fboundp symbol))))
-              ((symbol-function 'nucleo-completion--legacy-module-completion-results)
-               (lambda (&rest _) 'legacy-result)))
-      (should (eq (nucleo-completion--module-completion-results
-                   "" "a" '("a" "ab") nil 0 nil)
-                  'legacy-result)))))
+         (corfu-history-mode t)
+         (corfu-history (list second first)))
+    (dolist (nucleo-completion-scrub-non-unicode-candidates '(nil t))
+      (let ((hits (car (nucleo-completion--module-completion-results
+                        "" "same" (list first second "same") nil 2 nil))))
+        (should (eq (car hits) second))
+        (should (eq (cadr hits) first))
+        (should (equal (nth 2 hits) "same"))))))
 
 (provide 'nucleo-completion-native-tests)
 ;;; nucleo-completion-native-tests.el ends here

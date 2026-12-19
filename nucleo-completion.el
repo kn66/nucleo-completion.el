@@ -4,7 +4,7 @@
 
 ;; Author: Nobu <https://github.com/kn66>
 ;; Assisted-by: OpenAI Codex:gpt-5
-;; Version: 0.1.21
+;; Version: 0.1.22
 ;; Package-Requires: ((emacs "29.1"))
 ;; Keywords: matching, convenience
 ;; URL: https://github.com/kn66/nucleo-completion.el
@@ -48,14 +48,17 @@
 (require 'nucleo-completion-highlight)
 (require 'nucleo-completion-state)
 
-(defmacro nucleo-completion--while-no-input-tagged (&rest body)
-  "Run BODY under `while-no-input' and wrap completed values.
-`while-no-input' returns t when input arrives, but
-`try-completion' also uses t for an exact match.  Wrapping
-completed BODY values lets callers distinguish those cases."
-  (declare (indent 0) (debug (body)))
-  `(while-no-input
-     (list (progn ,@body))))
+(defmacro nucleo-completion--interruptible (completion interrupted)
+  "Run COMPLETION, evaluating INTERRUPTED if input or Rust stops the scan."
+  (declare (indent 1) (debug (form form)))
+  ;; Wrap completed values because both an exact match and pending
+  ;; input return t.  A quit from `while-no-input' still returns nil.
+  `(let ((result (while-no-input
+                   (list (catch 'nucleo-completion-interrupted ,completion)))))
+     (if (or (eq result t)
+             (eq (car-safe result) nucleo-completion--interrupted-sentinel))
+         ,interrupted
+       (car-safe result))))
 
 (nucleo-completion--load-module)
 
@@ -68,37 +71,20 @@ completed BODY values lets callers distinguish those cases."
   "Return (CANDIDATES . BASE-SIZE) for PREFIX in TABLE with PRED.
 Keep the caller's `completion-regexp-list'.  Generating a
 fuzzy regexp here would let Emacs backtrack before the linear scan."
-  (let (data unquoted)
-    ;; Check the common string table in one pass.  Even after finding
-    ;; quoted text we must check the rest for symbols and alist entries.
-    (when (and (string-empty-p prefix) (not pred) (not completion-regexp-list)
-               (stringp (car-safe table)))
-      (let ((tail table))
-        ;; Plain strings have no property list to copy.  Switch to the
-        ;; specific lookup at the first decorated string, or immediately
-        ;; when Emacs may supply properties absent from the string itself.
-        (unless default-text-properties
-          (while (and (stringp (car-safe tail))
-                      (not (text-properties-at 0 (car tail))))
-            (setq tail (cdr tail))))
-        (while (stringp (car-safe tail))
-          (when (get-text-property 0 'completion--unquoted (car tail))
-            (setq unquoted t))
-          (setq tail (cdr tail)))
-        (unless tail (setq data (cons table nil)))))
-    (unless data
-      (setq data (nucleo-completion--split-base-size
-                  (all-completions prefix table pred))
-            unquoted (cl-some (lambda (s)
-                                (get-text-property 0 'completion--unquoted s))
-                              (car data))))
-    ;; Like flex, score and return unquoted text without altering the table.
-    (if unquoted
-        (cons (mapcar (lambda (s)
-                        (or (get-text-property 0 'completion--unquoted s) s))
-                      (car data))
-              (cdr data))
-      data)))
+  (pcase-let ((`(,all . ,base-size)
+               (if (and (string-empty-p prefix) (not pred)
+                        (not completion-regexp-list)
+                        (stringp (car-safe table)) (proper-list-p table)
+                        (cl-every #'stringp table))
+                   (cons table nil)
+                 (nucleo-completion--split-base-size
+                  (all-completions prefix table pred)))))
+    ;; Like Flex, score unquoted text without altering the table.
+    (when (cl-some (lambda (s) (get-text-property 0 'completion--unquoted s)) all)
+      (setq all (mapcar (lambda (s)
+                          (or (get-text-property 0 'completion--unquoted s) s))
+                        all)))
+    (cons all base-size)))
 
 (defun nucleo-completion--copy-without-base-size (candidates)
   "Return a proper-list copy of CANDIDATES without its base-size marker."
@@ -189,198 +175,236 @@ offset from `completion-boundaries' is relative to POINT."
           (substring string (car bounds) end))))
 
 (defun nucleo-completion--plain-unique-candidates (candidates)
-  "Return CANDIDATES without text properties or duplicate strings."
-  (cond
-   ((null candidates) nil)
-   ((null (cdr candidates))
-    (list (nucleo-completion--plain-candidate (car candidates))))
-   ((null (cddr candidates))
-    (let ((first (nucleo-completion--plain-candidate (car candidates)))
-          (second (nucleo-completion--plain-candidate (cadr candidates))))
-      (if (equal first second)
-          (list first)
-        (list first second))))
-   (t
-    (let ((seen (make-hash-table :test #'equal))
-          result)
-      (dolist (candidate candidates)
-        (let ((plain (nucleo-completion--plain-candidate candidate)))
-          (unless (gethash plain seen)
-            (puthash plain t seen)
-            (push plain result))))
-      (nreverse result)))))
+  "Return distinct insertion strings without modifying ranked CANDIDATES."
+  (delete-dups (mapcar #'substring-no-properties candidates)))
 
-(defun nucleo-completion--plain-candidate (candidate)
-  "Return CANDIDATE without text properties.
-Plain strings are returned unchanged to avoid copying hot-path
-`try-completion' candidates."
-  (if (nucleo-completion--string-properties-p candidate)
-      (substring-no-properties candidate)
-    candidate))
+(defun nucleo-completion--common-prefix-matches-p
+    (common pattern candidates allow-native-scan)
+  "Check COMMON against PATTERN and as the next query for CANDIDATES.
+ALLOW-NATIVE-SCAN is nil during interrupted completion and Lisp fallback."
+  (let ((native (or allow-native-scan (nucleo-completion--native-matcher-p)))
+        (end (length common)))
+    (cond
+     ((nucleo-completion--flex-nospace-p common) nil)
+     ;; TAB inserts literal text, but the next scan would parse operators.
+     ((and native
+           (string-match-p (rx (or (seq (or bos " ") (any "!^'"))
+                                   (seq "$" (or eos " "))))
+                           common))
+      nil)
+     ;; Emacs can end a prefix between a kana and its voicing mark.
+     ((cl-loop for candidate in candidates
+               thereis (and (> (length candidate) end)
+                            (let ((next (aref candidate end)))
+                              (and (> next 127)
+                                   (memq (get-char-code-property next 'general-category)
+                                         '(Mn Mc Me))))))
+      nil)
+     ;; An operator or normalization on either side needs the same matcher
+     ;; as the original scan.  Never restart it after an interruption.
+     ((and native
+           (or (string-match-p "[^[:ascii:]]" pattern)
+               (string-match-p "[^[:ascii:]]" common)
+               (cl-some #'nucleo-completion--pattern-constraint-p
+                        (nucleo-completion--terms pattern))))
+      (and allow-native-scan
+           (car (nucleo-completion--filter-completions
+                 "" pattern (list common) t
+                 (nucleo-completion--expanded-regexp-p pattern) 0 nil))))
+     (t
+      (or (string-prefix-p pattern common completion-ignore-case)
+          (let ((case-fold-search completion-ignore-case))
+            (nucleo-completion--regexp-match-p
+             (nucleo-completion--term-regexp-groups pattern) common)))))))
+
+(defun nucleo-completion--possible-emoji-prefix-p (text end)
+  "Return non-nil if TEXT up to END might end inside an emoji.
+A modifier such as a skin tone can follow the character that owns
+the composition rule, so check the whole trailing non-ASCII run."
+  (cl-loop for i downfrom (1- end) to 0
+           for char = (aref text i)
+           while (> char 127)
+           thereis (aref composition-function-table char)))
+
+(defun nucleo-completion--whole-emoji-prefix (common candidates)
+  "Trim a partial emoji from COMMON shared by CANDIDATES.
+Use Emacs's forward composition rules directly.  Display-based glyph
+splitting depends on the current window and font and can miss emoji
+in undisplayed buffers.  A complete emoji may be shared by every row."
+  (let ((end (length common))
+        (start 0)
+        (case-fold-search nil))
+    (save-match-data
+      (while (and (< start end)
+                  (setq start (string-match "[^[:ascii:]]" common start)))
+        (let ((next (1+ start)))
+          ;; Check all rows: a base emoji in one may have a skin tone in another.
+          (dolist (rule (aref composition-function-table (aref common start)))
+            (when (and (zerop (aref rule 1)) (stringp (aref rule 0)))
+              (dolist (candidate candidates)
+                (when (eq start (string-match (aref rule 0) candidate start))
+                  (setq next (max next (match-end 0)))))))
+          (when (> next end)
+            (setq end start))
+          (setq start next))))
+    (if (= end (length common)) common (substring common 0 end))))
 
 (defun nucleo-completion--try-result
-    (string point prefix pattern suffix candidates &optional module-p)
+    (string point prefix pattern suffix candidates table pred &optional module-p)
   "Return a `try-completion' result from filtered CANDIDATES.
+TABLE and PRED allow the completion table to finalize the result.
 STRING and POINT are the original completion input.  PREFIX and
 SUFFIX are outside the completion field.  PATTERN is the full
-completion field text used for filtering.  MODULE-P allows a native
-normalization check outside interrupted completion.  When multiple
-candidates exist but their common prefix does not extend PATTERN,
-return STRING unchanged at POINT to indicate that matches exist."
+completion field text used for filtering.  MODULE-P allows native
+operator and normalization checks outside interrupted completion.
+When multiple candidates exist but their common prefix does not
+extend PATTERN, return STRING unchanged at POINT to indicate that
+matches exist."
   ;; Like flex, ignore extensions only for insertion.  Keep the full ranked
   ;; list for display and for reuse after an interruption.
   (when (and minibuffer-completing-file-name
              (fboundp 'completion-pcm--filename-try-filter))
     (setq candidates (completion-pcm--filename-try-filter candidates)))
-  (let ((plain-candidates
-         (nucleo-completion--plain-unique-candidates candidates)))
+  (let ((plain-candidates (nucleo-completion--plain-unique-candidates candidates)))
     (cond
      ((null plain-candidates) nil)
      ((null (cdr plain-candidates))
       (let* ((candidate (car plain-candidates))
              (completion (concat prefix candidate suffix))
              (newpoint (+ (length prefix) (length candidate))))
-        (if (string= completion string)
-            t
-          (cons completion newpoint))))
+        (nucleo-completion--refine-try-result
+         (if (string= completion string) t (cons completion newpoint))
+         string point table pred)))
      (t
-      (let ((common (try-completion "" plain-candidates)))
-        (if (and (stringp common)
-                 (> (length common) (length pattern))
-                 (or (string-prefix-p pattern common completion-ignore-case)
-                     (let ((case-fold-search completion-ignore-case))
-                       (nucleo-completion--regexp-match-p
-                        (nucleo-completion--term-regexp-groups pattern)
-                        common))
-                     (and module-p
-                          (not (nucleo-completion--ascii-string-p common))
-                          (nucleo-completion--module-filter
-                           pattern (list common) completion-ignore-case))))
-            (cons (concat prefix common suffix)
-                  (+ (length prefix) (length common)))
+      (let* ((raw (try-completion "" plain-candidates))
+             (trim (and (stringp raw)
+                        (nucleo-completion--possible-emoji-prefix-p raw (length raw))))
+             (common (if trim
+                         (nucleo-completion--whole-emoji-prefix raw plain-candidates)
+                       raw)))
+        (if (and (stringp common) (> (length common) (length pattern))
+                 (nucleo-completion--common-prefix-matches-p
+                  common pattern plain-candidates module-p))
+            (let ((result (cons (concat prefix common suffix)
+                                (+ (length prefix) (length common)))))
+              ;; Asking the table again would restore the partial emoji.
+              (if (= (length raw) (length common))
+                  (nucleo-completion--refine-try-result result string point table pred)
+                result))
           (cons string point)))))))
 
-(defun nucleo-completion--try-completion-with-filter
-    (string table pred field-state module-p expanded-regexp-p)
-  "Try completing STRING in TABLE with PRED using the filtered candidates.
-FIELD-STATE is the result of `nucleo-completion--field-state'.
-MODULE-P and EXPANDED-REGEXP-P select the same matching path as
-`nucleo-completion-all-completions'."
-  (pcase-let* ((`(,point ,prefix ,suffix ,pattern) field-state)
-               (context (nucleo-completion--completion-context
+(defun nucleo-completion--rank-completions
+    (prefix pattern table pred module-p expanded-regexp-p
+            &optional highlight-limit need-full-scores)
+  "Rank PATTERN under PREFIX in TABLE with PRED and save it for reuse.
+MODULE-P and EXPANDED-REGEXP-P select the matching strategy.
+HIGHLIGHT-LIMIT and NEED-FULL-SCORES request display data.
+Return (BASE-SIZE CANDIDATES TOP-INFO FULL-SCORES)."
+  (pcase-let* ((context (nucleo-completion--completion-context
                          table pred completion-regexp-list))
-               (initial-data (nucleo-completion--initial-completion-data
-                              prefix table pred))
-               (all (car initial-data))
-               (base-size (cdr initial-data)))
-    (unless (equal prefix nucleo-completion--current-prefix)
-      (nucleo-completion--clear-completion-state prefix nil))
-    (pcase-let ((`(,all ,_bundle ,_top-info ,_full-scores)
-                 (nucleo-completion--filter-completions
-                  prefix pattern all module-p expanded-regexp-p 0 nil)))
-      (if all
-          (progn
-            (nucleo-completion--record-current-result
-             prefix pattern all context base-size)
-            (nucleo-completion--refine-try-result
-             (nucleo-completion--try-result
-              string point prefix pattern suffix all module-p)
-             string point table pred))
-        (nucleo-completion--reset-completion-state)
-        nil))))
+               (`(,all . ,base-size)
+                (nucleo-completion--initial-completion-data prefix table pred)))
+    (nucleo-completion--invalidate-changed-prefix prefix)
+    (let* ((bundle (nucleo-completion--filter-completions
+                    prefix pattern all module-p expanded-regexp-p
+                    (or highlight-limit 0) need-full-scores))
+           (matches (nucleo-completion--bundle-candidates bundle)))
+      (if matches
+          (nucleo-completion--record-current-result
+           prefix pattern matches context base-size
+           (nucleo-completion--bundle-top-info bundle))
+        (nucleo-completion--reset-completion-state))
+      (cons base-size bundle))))
 
 (defun nucleo-completion--try-completion-1 (string table pred point)
   "Implement `nucleo-completion-try-completion' for STRING.
-TABLE, PRED, and POINT follow `completion-try-completion'
-semantics."
-  (let ((field-state
-         (nucleo-completion--field-state string table pred point)))
-    (pcase-let ((`(,point ,prefix ,_suffix ,pattern) field-state))
-      (cond
-       ((nucleo-completion--flex-nospace-p pattern)
-        (nucleo-completion--reset-completion-state))
-       ((string= pattern "")
-        (nucleo-completion--reset-completion-state)
-        (nucleo-completion--refine-try-result
-         (completion-flex-try-completion string table pred point)
-         string point table pred))
-       (t
-        (nucleo-completion--with-completion-pass-caches
-          ;; Even plain ASCII input can match accented candidates through
-          ;; Nucleo's normalization.  Flex alone can miss those alternatives.
-          (let* ((module-p (nucleo-completion--module-ready-p))
-                 (expanded-regexp-p (nucleo-completion--expanded-regexp-p pattern))
-                 (flex-result
-                  (unless (or module-p expanded-regexp-p
-                              (cdr (nucleo-completion--terms pattern)))
-                    ;; Regexp-based Flex can exceed Emacs's regexp size
-                    ;; limit on long terms.  Fall back to linear matching.
-                    (condition-case nil
-                        (completion-flex-try-completion string table pred point)
-                      (invalid-regexp nil)))))
-            (if flex-result
-                (progn
-                  (nucleo-completion--clear-completion-state prefix t)
-                  (nucleo-completion--refine-try-result
-                   flex-result string point table pred))
-              (nucleo-completion--try-completion-with-filter
-               string table pred field-state module-p expanded-regexp-p)))))))))
+TABLE, PRED, and POINT follow `completion-try-completion' semantics."
+  (pcase-let ((`(,point ,prefix ,suffix ,pattern)
+               (nucleo-completion--field-state string table pred point)))
+    (cond
+     ((nucleo-completion--flex-nospace-p pattern)
+      (nucleo-completion--reset-completion-state))
+     ((string-empty-p pattern)
+      (nucleo-completion--reset-completion-state)
+      (nucleo-completion--refine-try-result
+       (completion-flex-try-completion string table pred point)
+       string point table pred))
+     (t
+      ;; Even plain ASCII can match accented candidates through Nucleo's
+      ;; normalization.  Flex alone can miss those alternatives.
+      (let* ((nucleo-completion--pass-cache (nucleo-completion--make-pass-cache pattern))
+             (module-p (nucleo-completion--native-matcher-p))
+             (expanded (nucleo-completion--expanded-regexp-p pattern))
+             (flex-result
+              ;; Flex treats separators literally and can insert a space
+              ;; even when the next query would reject it.
+              (unless (or module-p expanded (bound-and-true-p completion-flex-nospace)
+                          (string-match-p "[[:space:]]" pattern))
+                ;; Long terms can exceed Emacs's regexp size limit.
+                (condition-case nil
+                    (completion-flex-try-completion string table pred point)
+                  (invalid-regexp nil)))))
+        ;; Flex may split an emoji at point and append a shared suffix.
+        ;; Recover the matching rows before deciding the insertion boundary.
+        (if (and flex-result
+                 (not (and (consp flex-result)
+                           (> (cdr flex-result) (length prefix))
+                           (nucleo-completion--possible-emoji-prefix-p
+                            (car flex-result) (cdr flex-result)))))
+            (progn
+              (nucleo-completion--reset-completion-state t)
+              (nucleo-completion--refine-try-result flex-result string point table pred))
+          (pcase-let ((`(,_ ,matches . ,_)
+                       (nucleo-completion--rank-completions
+                        prefix pattern table pred module-p expanded)))
+            (when matches
+              (nucleo-completion--try-result
+               string point prefix pattern suffix matches table pred module-p)))))))))
 
 (defun nucleo-completion--try-completion-interrupted-result
     (string table pred point)
   "Try completing STRING in TABLE with PRED at POINT after interruption."
-  (when (nucleo-completion--insertion-snapshot-matches-p table)
+  (when-let* ((result nucleo-completion--saved-result)
+              ((nucleo-completion--insertion-snapshot-matches-p result table)))
     (pcase-let ((`(,point ,prefix ,suffix ,pattern)
                  (nucleo-completion--field-state string table pred point)))
-      (nucleo-completion--with-completion-pass-caches
-       (when-let* ((candidates (nucleo-completion--interrupted-candidates
-                                prefix pattern table pred)))
-         (nucleo-completion--refine-try-result
+      (let ((nucleo-completion--pass-cache (nucleo-completion--make-pass-cache pattern)))
+        (when-let* ((candidates (nucleo-completion--interrupted-candidates
+                                 result prefix pattern table pred)))
           (nucleo-completion--try-result
-           string point prefix pattern suffix candidates)
-          string point table pred))))))
+           string point prefix pattern suffix candidates table pred))))))
 
 (defun nucleo-completion--all-completions-interrupted-result
     (string table pred point)
   "List completions of STRING in TABLE with PRED at POINT after interruption."
-  (when (consp nucleo-completion--current-result)
+  (when-let* ((result nucleo-completion--saved-result))
     (pcase-let ((`(,_point ,prefix ,_suffix ,pattern)
                  (nucleo-completion--field-state string table pred point)))
-      (nucleo-completion--with-completion-pass-caches
-       (when-let* ((candidates (nucleo-completion--interrupted-candidates
-                                prefix pattern table pred)))
-         (let ((lazy-hilit-p (bound-and-true-p completion-lazy-hilit))
-               (top-info (and (string= pattern nucleo-completion--current-pattern)
-                              nucleo-completion--current-top-info)))
-           ;; Unchanged queries skip filtering, so prime the callback's
-           ;; expansion cache before the frontend starts drawing rows.
-           (when (and lazy-hilit-p (nucleo-completion--regexp-expanders))
-             (mapc #'nucleo-completion--regexp-function-regexps
-                   (nucleo-completion--terms pattern)))
-           (nucleo-completion--highlight-completions
-            pattern candidates top-info nil (nucleo-completion--highlight-limit)
-            lazy-hilit-p t))
-         (nucleo-completion--with-base-size
-          prefix candidates nucleo-completion--current-base-size))))))
+      (let ((nucleo-completion--pass-cache (nucleo-completion--make-pass-cache pattern)))
+        (when-let* ((candidates (nucleo-completion--interrupted-candidates
+                                 result prefix pattern table pred)))
+          (let ((lazy-hilit-p (bound-and-true-p completion-lazy-hilit))
+                (top-info
+                 (when (string= pattern (nucleo-completion--result-pattern result))
+                   (nucleo-completion--result-top-info result))))
+            ;; Unchanged queries skip filtering, so prime the callback's
+            ;; expansion cache before the frontend starts drawing rows.
+            (when (and lazy-hilit-p (nucleo-completion--regexp-expanders))
+              (mapc #'nucleo-completion--regexp-function-regexps
+                    (nucleo-completion--terms pattern)))
+            (nucleo-completion--highlight-completions
+             pattern candidates top-info nil (nucleo-completion--highlight-limit)
+             lazy-hilit-p t))
+          (nucleo-completion--with-base-size
+           prefix candidates (nucleo-completion--result-base-size result)))))))
 
 ;;;###autoload
 (defun nucleo-completion-try-completion (string table pred point)
   "Try completing STRING in TABLE with the Nucleo completion style.
 PRED and POINT follow `completion-try-completion' semantics."
-  (let ((result
-         (nucleo-completion--while-no-input-tagged
-           (catch 'nucleo-completion-interrupted
-             (nucleo-completion--try-completion-1 string table pred point)))))
-    (cond
-     ((eq result t)
-      (nucleo-completion--try-completion-interrupted-result
-       string table pred point))
-     ((not (consp result)) nil)
-     ((eq (car result) nucleo-completion--interrupted-sentinel)
-      (nucleo-completion--try-completion-interrupted-result
-       string table pred point))
-     (t
-      (car result)))))
+  (nucleo-completion--interruptible
+      (nucleo-completion--try-completion-1 string table pred point)
+    (nucleo-completion--try-completion-interrupted-result string table pred point)))
 
 (defun nucleo-completion--all-completions-empty-pattern (prefix table pred)
   "Return completion results when the completion field is empty.
@@ -399,51 +423,40 @@ PREFIX, TABLE, and PRED describe the active completion field."
     (prefix pattern table pred)
   "Return filtered completion results for non-empty PATTERN.
 PREFIX, TABLE, and PRED describe the active completion field."
-  (let* ((module-p (nucleo-completion--module-ready-p))
-         (expanded-regexp-p
-          (nucleo-completion--expanded-regexp-p pattern))
-         (highlight-limit (nucleo-completion--highlight-limit))
-         (lazy-hilit-p (bound-and-true-p completion-lazy-hilit))
-         (need-full-scores
-          (and lazy-hilit-p nucleo-completion-highlight-score-bands))
-         (context (nucleo-completion--completion-context
-                   table pred completion-regexp-list))
-         (initial-data (nucleo-completion--initial-completion-data
-                        prefix table pred)))
-    (pcase-let ((`(,all . ,base-size) initial-data))
-      (unless (equal prefix nucleo-completion--current-prefix)
-        (nucleo-completion--clear-completion-state prefix nil))
-      (pcase-let* ((`(,all ,_bundle ,top-info ,full-scores)
-                    (nucleo-completion--filter-completions
-                     prefix pattern all module-p expanded-regexp-p
-                     highlight-limit need-full-scores))
-                   (max-score (nucleo-completion--max-score
-                               top-info full-scores)))
-        (if all
-            (progn
-              (nucleo-completion--record-current-result
-               prefix pattern all context base-size top-info)
-              (nucleo-completion--highlight-completions
-               pattern all top-info max-score highlight-limit lazy-hilit-p))
-          (nucleo-completion--reset-completion-state))
-        (nucleo-completion--restore-minibuffer-highlight pattern all lazy-hilit-p)
-        (nucleo-completion--with-base-size prefix all base-size)))))
+  (pcase-let* ((module-p (nucleo-completion--native-matcher-p))
+               (expanded (nucleo-completion--expanded-regexp-p pattern))
+               (limit (nucleo-completion--highlight-limit))
+               (lazy (bound-and-true-p completion-lazy-hilit))
+               (full-scores (and lazy nucleo-completion-highlight-score-bands))
+               (`(,base-size ,all ,top-info ,scores)
+                (nucleo-completion--rank-completions
+                 prefix pattern table pred module-p expanded limit full-scores)))
+    (when all
+      (nucleo-completion--highlight-completions
+       pattern all top-info
+       ;; Both merge paths omit the requested scores when no fuzzy match
+       ;; exists.  The module-free fallback never computes scores at all.
+       (if (and module-p expanded full-scores (null scores))
+           'regexp-only
+         (nucleo-completion--max-score top-info scores))
+       limit lazy))
+    (nucleo-completion--restore-minibuffer-highlight pattern all lazy)
+    (nucleo-completion--with-base-size prefix all base-size)))
 
 (defun nucleo-completion--all-completions-1 (string table &optional pred point)
   "Get Nucleo completions of STRING in TABLE.
 See `completion-all-completions' for the semantics of PRED and POINT."
-  (let ((nucleo-completion--exact-word-regexp-cache nil))
-    (pcase-let ((`(,_point ,prefix ,_suffix ,pattern)
-                 (nucleo-completion--field-state string table pred point)))
-      (cond
-       ((nucleo-completion--flex-nospace-p pattern)
-        (nucleo-completion--reset-completion-state))
-       ((string= pattern "")
-        (nucleo-completion--all-completions-empty-pattern prefix table pred))
-       (t
-        (nucleo-completion--with-completion-pass-caches
-          (nucleo-completion--all-completions-filtered
-           prefix pattern table pred)))))))
+  (pcase-let ((`(,_point ,prefix ,_suffix ,pattern)
+               (nucleo-completion--field-state string table pred point)))
+    (cond
+     ((nucleo-completion--flex-nospace-p pattern)
+      (nucleo-completion--reset-completion-state))
+     ((string= pattern "")
+      (nucleo-completion--all-completions-empty-pattern prefix table pred))
+     (t
+      (let ((nucleo-completion--pass-cache (nucleo-completion--make-pass-cache pattern)))
+        (nucleo-completion--all-completions-filtered
+         prefix pattern table pred))))))
 
 ;;;###autoload
 (defun nucleo-completion-all-completions (string table &optional pred point)
@@ -451,21 +464,9 @@ See `completion-all-completions' for the semantics of PRED and POINT."
 PRED and POINT follow `completion-all-completions' semantics.
 Wrap filtering with `while-no-input' so interactive typing can
 interrupt expensive scoring."
-  (let ((result
-         (nucleo-completion--while-no-input-tagged
-           (catch 'nucleo-completion-interrupted
-             (nucleo-completion--all-completions-1
-              string table pred point)))))
-    (cond
-     ((eq result t)
-      (nucleo-completion--all-completions-interrupted-result
-       string table pred point))
-     ((not (consp result)) nil)
-     ((eq (car result) nucleo-completion--interrupted-sentinel)
-      (nucleo-completion--all-completions-interrupted-result
-       string table pred point))
-     (t
-      (car result)))))
+  (nucleo-completion--interruptible
+      (nucleo-completion--all-completions-1 string table pred point)
+    (nucleo-completion--all-completions-interrupted-result string table pred point)))
 
 ;;;###autoload
 (defun nucleo-completion-adjust-metadata (metadata)

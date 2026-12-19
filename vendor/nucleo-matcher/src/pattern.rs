@@ -1,5 +1,6 @@
 //! This module provides a slightly higher level API for matching strings.
 
+use std::borrow::Cow;
 use std::cmp::Reverse;
 
 use crate::{chars, Matcher, Utf32Str};
@@ -121,22 +122,15 @@ impl Atom {
         {
             normalize = false;
         }
+        // Only a backslash before a space is consumed here. Other backslashes
+        // can be path separators, including in paths containing Unicode.
+        let needle = if escape_whitespace && needle.contains("\\ ") {
+            Cow::Owned(needle.replace("\\ ", " "))
+        } else {
+            Cow::Borrowed(needle)
+        };
         let needle = if needle.is_ascii() {
-            let mut needle = if escape_whitespace {
-                if let Some((start, rem)) = needle.split_once("\\ ") {
-                    let mut needle = start.to_owned();
-                    for rem in rem.split("\\ ") {
-                        needle.push(' ');
-                        needle.push_str(rem);
-                    }
-                    needle
-                } else {
-                    needle.to_owned()
-                }
-            } else {
-                needle.to_owned()
-            };
-
+            let mut needle = needle.into_owned();
             match case {
                 #[cfg(feature = "unicode-casefold")]
                 CaseMatching::Ignore => {
@@ -167,63 +161,36 @@ impl Atom {
             {
                 normalize = matches!(normalization, Normalization::Smart);
             }
-            if escape_whitespace {
-                let mut saw_backslash = false;
-                for mut c in chars::graphemes(needle) {
-                    if saw_backslash {
-                        if c == ' ' {
-                            needle_.push(' ');
-                            saw_backslash = false;
-                            continue;
-                        } else {
-                            needle_.push('\\');
-                        }
+            let chars = chars::graphemes(&needle).map(|mut c| {
+                match case {
+                    #[cfg(feature = "unicode-casefold")]
+                    CaseMatching::Ignore => c = chars::to_lower_case(c),
+                    #[cfg(feature = "unicode-casefold")]
+                    CaseMatching::Smart => {
+                        ignore_case = ignore_case && !chars::is_upper_case(c);
                     }
-                    saw_backslash = c == '\\';
-                    match case {
-                        #[cfg(feature = "unicode-casefold")]
-                        CaseMatching::Ignore => c = chars::to_lower_case(c),
-                        #[cfg(feature = "unicode-casefold")]
-                        CaseMatching::Smart => {
-                            ignore_case = ignore_case && !chars::is_upper_case(c)
-                        }
-                        CaseMatching::Respect => (),
-                    }
-                    match normalization {
-                        #[cfg(feature = "unicode-normalization")]
-                        Normalization::Smart => {
-                            normalize = normalize && chars::normalize(c) == c;
-                        }
-                        Normalization::Never => (),
-                    }
-                    needle_.push(c);
+                    CaseMatching::Respect => (),
                 }
-            } else {
-                let chars = chars::graphemes(needle).map(|mut c| {
-                    match case {
-                        #[cfg(feature = "unicode-casefold")]
-                        CaseMatching::Ignore => c = chars::to_lower_case(c),
-                        #[cfg(feature = "unicode-casefold")]
-                        CaseMatching::Smart => {
-                            ignore_case = ignore_case && !chars::is_upper_case(c);
-                        }
-                        CaseMatching::Respect => (),
+                match normalization {
+                    #[cfg(feature = "unicode-normalization")]
+                    Normalization::Smart => {
+                        normalize = normalize && chars::normalize(c) == c;
                     }
-                    match normalization {
-                        #[cfg(feature = "unicode-normalization")]
-                        Normalization::Smart => {
-                            normalize = normalize && chars::normalize(c) == c;
-                        }
-                        Normalization::Never => (),
-                    }
-                    c
-                });
-                needle_.extend(chars);
-            };
+                    Normalization::Never => (),
+                }
+                c
+            });
+            needle_.extend(chars);
             if append_dollar {
                 needle_.push('$');
             }
-            Utf32String::Unicode(needle_.into_boxed_slice())
+            // The matcher rejects Unicode needles against ASCII candidates.
+            // Some graphemes still reduce to ASCII after composition.
+            if needle_.iter().all(char::is_ascii) {
+                Utf32String::Ascii(needle_.into_iter().collect())
+            } else {
+                Utf32String::Unicode(needle_.into_boxed_slice())
+            }
         };
         Atom {
             kind,

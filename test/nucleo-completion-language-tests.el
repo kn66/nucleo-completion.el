@@ -67,19 +67,11 @@
 
 (ert-deftest nucleo-completion-language-expander-selection-test ()
   (let ((nucleo-completion-languages '(japanese korean))
-        (nucleo-completion-regexp-functions (list (lambda (_) "custom")))
-        (original-fboundp (symbol-function 'fboundp)))
-    (cl-letf (((symbol-function 'fboundp)
-               (lambda (function)
-                 (unless (memq function '(nucleo-completion-language-matcher
-                                         nucleo-completion-migemo-matcher))
-                   (funcall original-fboundp function))))
-              ((symbol-function 'nucleo-completion-migemo-regexp)
-               (lambda (_) "日本"))
-              ((symbol-function 'nucleo-completion-pinyin-regexp)
-               (lambda (_) "中国"))
-              ((symbol-function 'nucleo-completion-hangul-regexp)
-               (lambda (_) "감사")))
+        (nucleo-completion-regexp-functions (list (lambda (_) "custom"))))
+    (cl-letf (((symbol-function 'nucleo-completion--module-ready-p) (lambda () t))
+              ((symbol-function 'nucleo-completion--migemo-matcher) (lambda (_) "日本"))
+              ((symbol-function 'nucleo-completion--pinyin-matcher) (lambda (_) "中国"))
+              ((symbol-function 'nucleo-completion--hangul-matcher) (lambda (_) "감사")))
       (should (equal (nucleo-completion--regexp-function-regexps "abc")
                      '("custom" "日本" "감사")))
       (with-temp-buffer
@@ -87,18 +79,10 @@
         (should (equal (nucleo-completion--regexp-function-regexps "abc")
                        '("custom")))))))
 
-(ert-deftest nucleo-completion-language-missing-function-test ()
+(ert-deftest nucleo-completion-language-incompatible-module-test ()
   (let ((nucleo-completion-languages '(japanese chinese korean))
-        (nucleo-completion-regexp-functions nil)
-        (original-fboundp (symbol-function 'fboundp)))
-    (cl-letf (((symbol-function 'fboundp)
-               (lambda (function)
-                 (unless (memq function '(nucleo-completion-language-matcher
-                                          nucleo-completion-migemo-matcher
-                                          nucleo-completion-migemo-regexp
-                                          nucleo-completion-pinyin-regexp
-                                          nucleo-completion-hangul-regexp))
-                   (funcall original-fboundp function)))))
+        (nucleo-completion-regexp-functions nil))
+    (cl-letf (((symbol-function 'nucleo-completion--module-ready-p) #'ignore))
       (should-not (nucleo-completion--regexp-expanders))
       (should-not (nucleo-completion--regexp-function-regexps "abc")))))
 
@@ -106,14 +90,10 @@
   (let ((nucleo-completion-languages '(japanese))
         (nucleo-completion-regexp-functions
          (list (lambda (term) (when (equal term "go") "語"))))
-        (completion-ignore-case nil)
-        (original-fboundp (symbol-function 'fboundp)))
-    (cl-letf (((symbol-function 'fboundp)
-               (lambda (function)
-                 (unless (eq function 'nucleo-completion-migemo-matcher)
-                   (funcall original-fboundp function))))
-              ((symbol-function 'nucleo-completion-migemo-regexp)
-               (lambda (term) (when (equal term "nihon") "日本"))))
+        (completion-ignore-case nil))
+    (cl-letf (((symbol-function 'nucleo-completion--regexp-expanders)
+               (lambda () (cons (lambda (term) (when (equal term "nihon") "日本"))
+                                nucleo-completion-regexp-functions))))
       (should (equal (nucleo-completion-tests--plain
                       (nucleo-completion-all-completions
                        "nihon go" '("日本語" "日本史")))
@@ -824,7 +804,7 @@
 (ert-deftest nucleo-completion-native-case-folded-language-scan-test ()
   "The large-list native scan agrees with Emacs case-folded Lisp matching."
   (skip-unless (and (nucleo-completion--module-ready-p)
-                    (fboundp 'nucleo-completion-candidates-with-options)
+                    (fboundp 'nucleo-completion-scan)
                     (fboundp 'nucleo-completion-migemo-matcher)))
   (let* ((nucleo-completion-languages '(japanese))
          (nucleo-completion-regexp-functions nil)
@@ -1011,12 +991,11 @@
                    '("日本")))
     (should (= nucleo-completion-tests--regexp-calls 1))))
 
-(ert-deftest nucleo-completion-expanded-regexp-skips-terms-without-functions-test ()
-  (let ((nucleo-completion-regexp-functions nil))
-    (cl-letf (((symbol-function 'nucleo-completion--terms)
-               (lambda (_pattern)
-                 (error "No regexp functions means no term expansion"))))
-      (should-not (nucleo-completion--expanded-regexp-p "nihon")))))
+(ert-deftest nucleo-completion-no-expansion-without-languages-or-functions-test ()
+  (let ((nucleo-completion-languages nil)
+        (nucleo-completion-regexp-functions nil))
+    (should (equal (nucleo-completion-all-completions "nihon" '("日本" "nihon"))
+                   '("nihon")))))
 
 (ert-deftest nucleo-completion-regexp-functions-cached-per-completion-test ()
   (let ((nucleo-completion-tests--regexp-calls 0)

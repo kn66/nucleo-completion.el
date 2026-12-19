@@ -24,7 +24,7 @@ enum CandidateMatcher<'e> {
     Regexp(Regex),
     Pattern(Pattern),
     Language(&'e LanguageMatcher),
-    FoldedFuzzy(Vec<Vec<char>>),
+    FoldedFuzzy(Vec<String>),
     #[cfg(test)]
     Counted(&'e std::cell::Cell<usize>, Option<u8>, bool),
 }
@@ -54,7 +54,7 @@ impl CandidateMatcher<'_> {
                 let mut characters = text.chars();
                 classes
                     .iter()
-                    .all(|class| characters.any(|character| class.contains(&character)))
+                    .all(|class| characters.any(|character| class.contains(character)))
                     .then_some(0)
             }
             #[cfg(test)]
@@ -79,16 +79,9 @@ impl CandidateMatcher<'_> {
     }
 }
 
-/// Reused across candidates; cached results never survive a scan.
-pub struct RegexpScratch {
-    results: Vec<Option<Option<u8>>>,
-}
-
 pub struct RegexpGroups<'e> {
     matchers: Vec<CandidateMatcher<'e>>,
     groups: Vec<Vec<usize>>,
-    rankable: Vec<usize>,
-    memoize: bool,
     ignore_case: bool,
 }
 
@@ -115,9 +108,9 @@ impl<'e> RegexpGroups<'e> {
                     return Ok(None);
                 }
                 let value: Value = alternatives.car()?;
+                alternatives = alternatives.cdr()?;
                 if let Some(index) = identities.iter().position(|identity| *identity == value) {
                     group.push(index);
-                    alternatives = alternatives.cdr()?;
                     continue;
                 }
                 let value_type = value.env.type_of(value)?;
@@ -142,7 +135,7 @@ impl<'e> RegexpGroups<'e> {
                         if class.is_empty() || bytes > MAX_TOTAL_BYTES {
                             return Ok(None);
                         }
-                        fuzzy.push(class.chars().collect());
+                        fuzzy.push(class);
                         classes = classes.cdr()?;
                     }
                     if fuzzy.is_empty() {
@@ -163,30 +156,15 @@ impl<'e> RegexpGroups<'e> {
                 group.push(matchers.len());
                 identities.push(value);
                 matchers.push(matcher);
-                alternatives = alternatives.cdr()?;
             }
             compiled.push(group);
             list = list.cdr()?;
         }
-        let rankable: Vec<usize> = matchers
-            .iter()
-            .enumerate()
-            .filter_map(|(index, matcher)| matcher.has_match_priority().then_some(index))
-            .collect();
-        let memoize = count > matchers.len() || !rankable.is_empty();
         Ok(Some(Self {
             groups: compiled,
             matchers,
-            rankable,
-            memoize,
             ignore_case,
         }))
-    }
-
-    pub fn scratch(&self) -> RegexpScratch {
-        RegexpScratch {
-            results: vec![None; if self.memoize { self.matchers.len() } else { 0 }],
-        }
     }
 
     /// Match an AND of OR groups, returning the best language match priority.
@@ -195,42 +173,41 @@ impl<'e> RegexpGroups<'e> {
         text: &str,
         utf32: Utf32Str<'_>,
         matcher: &mut Matcher,
-        scratch: &mut RegexpScratch,
     ) -> Option<u8> {
-        scratch.results.fill(None);
+        // A matcher can occur in several groups and again in the priority
+        // check.  Cache both hits and misses only for this candidate.
+        let mut results = [None; MAX_PATTERNS];
         let mut evaluate = |index: usize| {
-            let mut check =
-                || self.matchers[index].match_quality(text, utf32, matcher, self.ignore_case);
-            if self.memoize {
-                *scratch.results[index].get_or_insert_with(check)
-            } else {
-                check()
-            }
+            *results[index].get_or_insert_with(|| {
+                self.matchers[index].match_quality(text, utf32, matcher, self.ignore_case)
+            })
         };
         for group in &self.groups {
-            if !group.iter().any(|&index| evaluate(index).is_some()) {
-                return None;
-            }
+            group.iter().copied().find_map(&mut evaluate)?;
         }
-        let mut quality = 0;
-        for &index in &self.rankable {
-            if let Some(priority) = evaluate(index) {
-                quality = quality.max(priority);
-            }
-        }
-        Some(quality)
+        // Short-circuiting an OR group can skip a better language match.
+        let best = self
+            .matchers
+            .iter()
+            .enumerate()
+            .filter(|(_, alternative)| alternative.has_match_priority())
+            .filter_map(|(index, _)| evaluate(index))
+            .max();
+        Some(best.unwrap_or(0))
     }
 
     #[cfg(test)]
     fn is_match(&self, text: &str) -> bool {
-        self.test_quality(text, &mut self.scratch()).is_some()
+        self.test_quality(text).is_some()
     }
 
     #[cfg(test)]
-    fn test_quality(&self, text: &str, scratch: &mut RegexpScratch) -> Option<u8> {
-        crate::matcher::with_matcher(|matcher| {
-            self.match_quality(text, Utf32Str::new(text, &mut Vec::new()), matcher, scratch)
-        })
+    fn test_quality(&self, text: &str) -> Option<u8> {
+        self.match_quality(
+            text,
+            Utf32Str::new(text, &mut Vec::new()),
+            &mut crate::matcher::new_matcher(),
+        )
     }
 }
 
@@ -274,19 +251,15 @@ fn translate(source: &str) -> Option<String> {
                 output.push('[');
                 // Character sets generated by the backends contain literals
                 // and ranges.  Exclude nested/POSIX sets and Rust set algebra.
-                let mut has_char = false;
-                let mut first = true;
+                if chars.next_if_eq(&'^').is_some() {
+                    output.push('^');
+                }
+                if chars.peek() == Some(&']') {
+                    return None;
+                }
                 loop {
                     let c = chars.next()?;
-                    if first && c == '^' {
-                        output.push(c);
-                        first = false;
-                        continue;
-                    }
                     if c == ']' {
-                        if !has_char {
-                            return None;
-                        }
                         output.push(c);
                         break;
                     }
@@ -296,8 +269,6 @@ fn translate(source: &str) -> Option<String> {
                         return None;
                     }
                     output.push(c);
-                    has_char = true;
-                    first = false;
                 }
             }
             // These context-sensitive Emacs operators are deliberately not
@@ -339,8 +310,6 @@ mod tests {
         let groups = RegexpGroups {
             matchers: vec![regexp("a"), regexp("b"), regexp("c")],
             groups: vec![vec![0, 1], vec![2]],
-            rankable: vec![],
-            memoize: false,
             ignore_case: false,
         };
         assert!(groups.is_match("bc"));
@@ -348,23 +317,33 @@ mod tests {
         assert!(!RegexpGroups {
             matchers: vec![],
             groups: vec![vec![]],
-            rankable: vec![],
-            memoize: false,
             ignore_case: false,
         }
         .is_match("anything"));
     }
 
     #[test]
+    fn single_matcher_preserves_priority_and_respects_empty_groups() {
+        let calls = std::cell::Cell::new(0);
+        let mut groups = RegexpGroups {
+            matchers: vec![CandidateMatcher::Counted(&calls, Some(2), true)],
+            groups: vec![vec![0]],
+            ignore_case: false,
+        };
+        assert_eq!(groups.test_quality("hit"), Some(2));
+        assert_eq!(groups.test_quality("miss"), None);
+        groups.groups.push(vec![]);
+        assert_eq!(groups.test_quality("hit"), None);
+    }
+
+    #[test]
     fn folded_fuzzy_uses_the_supplied_character_equivalences() {
         let groups = RegexpGroups {
             matchers: vec![CandidateMatcher::FoldedFuzzy(vec![
-                vec!['k', 'K'],
-                vec!['σ', 'ς', 'Σ'],
+                "kK".into(),
+                "σςΣ".into(),
             ])],
             groups: vec![vec![0]],
-            rankable: vec![],
-            memoize: false,
             ignore_case: true,
         };
         assert!(groups.is_match("日本-K\nς"));
@@ -382,11 +361,9 @@ mod tests {
                     CandidateMatcher::Regexp(compile("日本").unwrap()),
                 ],
                 groups: vec![vec![0, 2], vec![1]],
-                rankable: vec![],
-                memoize: false,
                 ignore_case,
             };
-            assert_eq!(groups.test_quality("café", &mut groups.scratch()), Some(0));
+            assert_eq!(groups.test_quality("café"), Some(0));
             assert_eq!(groups.is_match("Café"), ignore_case);
             assert!(!groups.is_match("x-café"));
             assert!(groups.is_match("日本"));
@@ -407,20 +384,17 @@ mod tests {
                 CandidateMatcher::Counted(&missing, None, false),
             ],
             groups: vec![vec![2, 0, 1], vec![2, 0]],
-            rankable: vec![],
-            memoize: true,
             ignore_case: false,
         };
-        let mut scratch = groups.scratch();
-        assert_eq!(groups.test_quality("hit", &mut scratch), Some(0));
+        assert_eq!(groups.test_quality("hit"), Some(0));
         assert_eq!(count.get(), 1);
         assert_eq!(missing.get(), 1);
         assert_eq!(unused.get(), 0);
-        assert_eq!(groups.test_quality("miss", &mut scratch), None);
+        assert_eq!(groups.test_quality("miss"), None);
         assert_eq!(count.get(), 2);
         assert_eq!(missing.get(), 2);
         assert_eq!(unused.get(), 1);
-        assert_eq!(groups.test_quality("hit", &mut scratch), Some(0));
+        assert_eq!(groups.test_quality("hit"), Some(0));
         assert_eq!(count.get(), 3);
         assert_eq!(missing.get(), 3);
     }
@@ -436,14 +410,11 @@ mod tests {
                 CandidateMatcher::Counted(&priority, Some(2), true),
             ],
             groups: vec![vec![0, 1], vec![0, 1]],
-            rankable: vec![1],
-            memoize: true,
             ignore_case: false,
         };
-        let mut scratch = groups.scratch();
-        assert_eq!(groups.test_quality("hit", &mut scratch), Some(2));
+        assert_eq!(groups.test_quality("hit"), Some(2));
         assert_eq!((normal.get(), priority.get()), (1, 1));
-        assert_eq!(groups.test_quality("miss", &mut scratch), None);
+        assert_eq!(groups.test_quality("miss"), None);
         assert_eq!((normal.get(), priority.get()), (2, 2));
     }
 
@@ -460,6 +431,8 @@ mod tests {
             "a+",
             "^a",
             r"\(?=x\)",
+            "[]",
+            "[^]",
             "[abc",
             "\\",
         ] {

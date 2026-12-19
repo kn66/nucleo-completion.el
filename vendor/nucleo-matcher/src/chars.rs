@@ -147,6 +147,8 @@ impl Char for char {
 #[cfg(feature = "unicode-normalization")]
 pub use normalize::normalize;
 #[cfg(feature = "unicode-segmentation")]
+use unicode_normalization::{char::is_combining_mark, UnicodeNormalization};
+#[cfg(feature = "unicode-segmentation")]
 use unicode_segmentation::UnicodeSegmentation;
 
 /// Converts a character to lower case using simple unicode case folding
@@ -182,17 +184,21 @@ pub(crate) enum CharClass {
     Number,
 }
 
-/// Nucleo cannot match graphemes as single units. To work around
-/// that we only use the first codepoint of each grapheme. This
-/// iterator returns the first character of each unicode grapheme
-/// in a string and is used for constructing `Utf32Str(ing)`.
+/// Nucleo matches one character per grapheme in both needles and candidates.
+/// Compose before taking the first character so a combining accent or
+/// Japanese voicing mark is not discarded. Keep original grapheme offsets.
 pub fn graphemes(text: &str) -> impl Iterator<Item = char> + '_ {
     #[cfg(feature = "unicode-segmentation")]
     let res = text.graphemes(true).map(|grapheme| {
-        grapheme
-            .chars()
-            .next()
-            .expect("graphemes must be non-empty")
+        let mut chars = grapheme.chars();
+        let first = chars.next().expect("graphemes must be non-empty");
+        // Hangul Jamo are letters. The Korean matcher handles their
+        // composition subject to its minimum query length.
+        if chars.next().is_some_and(is_combining_mark) {
+            grapheme.nfc().next().unwrap_or(first)
+        } else {
+            first
+        }
     });
     #[cfg(not(feature = "unicode-segmentation"))]
     let res = text.chars();

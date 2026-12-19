@@ -11,7 +11,7 @@ use rustmigemo::migemo::{
 };
 
 use crate::filename::{self, FilenameExtension};
-use crate::languages::{MAX_REGEXP_BYTES, MAX_TERM_CHARACTERS};
+use crate::languages::{regexp_alternatives, MAX_REGEXP_BYTES, MAX_TERM_CHARACTERS};
 
 static BUNDLED: OnceLock<CompactDictionary> = OnceLock::new();
 static UNIDIC: OnceLock<CompactDictionary> = OnceLock::new();
@@ -135,7 +135,7 @@ fn expand_reading(reading: &str, extra: &[&MigemoDictionary], collect: impl FnMu
     }
 }
 
-fn expand(term: &MigemoTerm<'_>, extra: &[&MigemoDictionary]) -> Vec<(String, bool)> {
+fn reading_words(term: &MigemoTerm<'_>, extra: &[&MigemoDictionary]) -> BTreeSet<(String, bool)> {
     let mut spellings = BTreeSet::new();
     for (reading, attached) in term.readings() {
         expand_reading(reading, extra, |word| {
@@ -145,11 +145,15 @@ fn expand(term: &MigemoTerm<'_>, extra: &[&MigemoDictionary]) -> Vec<(String, bo
             spellings.insert((spelling, attached.is_empty()));
         });
     }
+    spellings
+}
+
+fn expand(term: &MigemoTerm<'_>, extra: &[&MigemoDictionary]) -> Vec<(String, bool)> {
     // Keep short alternatives such as パート. With an attached literal and
     // a dotted suffix, each full spelling may have its own adjacent match.
     let mut prefixes: Vec<(String, bool)> = Vec::new();
     let mut last = [None, None];
-    for (word, gap) in spellings {
+    for (word, gap) in reading_words(term, extra) {
         let prefix = &mut last[usize::from(gap)];
         if (!gap && !term.extension.is_empty())
             || prefix.is_none_or(|index: usize| !word.starts_with(&prefixes[index].0))
@@ -209,44 +213,62 @@ fn compounds(term: &str) -> Vec<Compound<'_>> {
     result
 }
 
-fn reading_words(term: &MigemoTerm<'_>, extra: &[&MigemoDictionary]) -> Vec<(String, bool)> {
-    let mut words = BTreeSet::new();
-    for (reading, attached) in term.readings() {
-        expand_reading(reading, extra, |word| {
-            let mut spelling = term.leading.to_owned();
-            spelling.extend(word);
-            spelling.push_str(attached);
-            words.insert((spelling, attached.is_empty()));
-        });
-    }
-    words.into_iter().collect()
-}
-
 type ReadingIndex = HashMap<char, Vec<(String, bool)>>;
+
+fn index_by_initial(words: impl IntoIterator<Item = (String, bool)>) -> ReadingIndex {
+    let mut index = ReadingIndex::new();
+    for (word, gap) in words {
+        if let Some(initial) = word.chars().next() {
+            let initial = filename::fold_width(initial).to_lowercase().next().unwrap();
+            index.entry(initial).or_default().push((word, gap));
+        }
+    }
+    index
+}
 
 struct CompoundMatcher {
     leading: String,
     segments: Vec<Arc<ReadingIndex>>,
     suffix: String,
-    extension: String,
 }
 
 impl CompoundMatcher {
+    fn compile(term: &str, extra: &[&MigemoDictionary]) -> Vec<Self> {
+        let mut segment_words = HashMap::new();
+        let mut matchers = Vec::new();
+        for compound in compounds(term) {
+            let mut segments = Vec::new();
+            for segment in compound.segments {
+                let index = segment_words.entry(segment).or_insert_with(|| {
+                    let parsed = MigemoTerm::parse(segment).unwrap();
+                    Arc::new(index_by_initial(reading_words(&parsed, extra)))
+                });
+                segments.push(Arc::clone(index));
+            }
+            matchers.push(CompoundMatcher {
+                leading: compound.leading.to_owned(),
+                segments,
+                suffix: compound.suffix.to_owned(),
+            });
+        }
+        matchers
+    }
+
     fn visit_ends(
         &self,
         text: &str,
         ignore_case: bool,
         mut visit: impl FnMut(usize, bool) -> bool,
-    ) {
+    ) -> bool {
         if !filename::literal_prefix(text, &self.leading, ignore_case) {
-            return;
+            return false;
         }
         let count = self.leading.chars().count();
         let byte = text
             .char_indices()
             .nth(count)
             .map_or(text.len(), |(i, _)| i);
-        self.visit_segment(&text[byte..], count, 0, ignore_case, &mut visit);
+        self.visit_segment(&text[byte..], count, 0, ignore_case, &mut visit)
     }
 
     fn visit_segment(
@@ -342,22 +364,11 @@ fn reading_regexp(reading: &str, prune_prefixes: bool) -> Option<String> {
     if !generated.is_empty() {
         alternatives.push(generated);
     }
-    if alternatives.is_empty() {
-        return None;
-    }
-    let expression = match alternatives.as_slice() {
-        [only] => only.clone(),
-        _ => format!("\\(?:{}\\)", alternatives.join("\\|")),
-    };
-    Some(expression)
+    regexp_alternatives(alternatives)
 }
 
 pub fn migemo_regexp(term: &str) -> Option<String> {
     migemo_regexp_impl(term, true)
-}
-
-fn migemo_regexp_single(term: &str) -> Option<String> {
-    migemo_regexp_impl(term, false)
 }
 
 fn migemo_regexp_impl(term: &str, include_compounds: bool) -> Option<String> {
@@ -381,287 +392,137 @@ fn migemo_regexp_impl(term: &str, include_compounds: bool) -> Option<String> {
     }
     let mut total_bytes: usize = groups.iter().map(String::len).sum();
     let mut segment_regexps = HashMap::new();
-    for compound in include_compounds
-        .then(|| compounds(term))
-        .into_iter()
-        .flatten()
-    {
-        let mut group = String::new();
-        filename::append_literal_regexp(&mut group, compound.leading);
-        let mut valid = true;
-        for (index, segment) in compound.segments.iter().enumerate() {
-            if index > 0 {
-                filename::append_literal_regexp(&mut group, "_");
-            }
-            let last = index + 1 == compound.segments.len();
-            let key = if last {
-                format!("{segment}{}{}", compound.suffix, compound.extension)
-            } else {
-                (*segment).to_owned()
-            };
-            if let Some(expression) = segment_regexps
-                .entry(key.clone())
-                .or_insert_with(|| migemo_regexp_single(&key))
-            {
+    if include_compounds {
+        'compound: for compound in compounds(term) {
+            let mut group = String::new();
+            filename::append_literal_regexp(&mut group, compound.leading);
+            for (index, segment) in compound.segments.iter().enumerate() {
+                if index > 0 {
+                    filename::append_literal_regexp(&mut group, "_");
+                }
+                let last = index + 1 == compound.segments.len();
+                let key = if last {
+                    format!("{segment}{}{}", compound.suffix, compound.extension)
+                } else {
+                    (*segment).to_owned()
+                };
+                let Some(expression) = segment_regexps
+                    .entry(key.clone())
+                    .or_insert_with(|| migemo_regexp_impl(&key, false))
+                else {
+                    continue 'compound;
+                };
                 group.push_str(expression);
                 if total_bytes + group.len() > MAX_REGEXP_BYTES {
                     return None;
                 }
-            } else {
-                valid = false;
-                break;
             }
-        }
-        if valid {
             total_bytes += group.len();
             groups.push(group);
         }
     }
-    if groups.is_empty() {
-        return None;
-    }
-    let result = match groups.as_slice() {
-        [only] => only.clone(),
-        _ => format!("\\(?:{}\\)", groups.join("\\|")),
-    };
-    (result.len() <= MAX_REGEXP_BYTES).then_some(result)
+    regexp_alternatives(groups).filter(|result| result.len() <= MAX_REGEXP_BYTES)
 }
 
 pub struct MigemoMatcher {
-    literal: String,
-    ascii_initials: [bool; 128],
     extension: String,
-    allow_extension_gap: bool,
-    words: HashMap<char, Vec<(String, bool)>>,
+    words: ReadingIndex,
     compounds: Vec<CompoundMatcher>,
 }
 
 impl MigemoMatcher {
     pub fn new(term: &str, extra: &[&MigemoDictionary]) -> Option<Self> {
         let parsed = MigemoTerm::parse(term);
-        let mut segment_words = HashMap::new();
-        let compounds: Vec<_> = compounds(term)
-            .into_iter()
-            .map(|compound| CompoundMatcher {
-                leading: compound.leading.to_owned(),
-                segments: compound
-                    .segments
-                    .iter()
-                    .map(|segment| {
-                        segment_words
-                            .entry(*segment)
-                            .or_insert_with(|| {
-                                let mut by_initial = HashMap::<char, Vec<_>>::new();
-                                for (word, gap) in
-                                    reading_words(&MigemoTerm::parse(segment).unwrap(), extra)
-                                {
-                                    let initial =
-                                        filename::fold_width(word.chars().next().unwrap())
-                                            .to_lowercase()
-                                            .next()
-                                            .unwrap();
-                                    by_initial.entry(initial).or_default().push((word, gap));
-                                }
-                                Arc::new(by_initial)
-                            })
-                            .clone()
-                    })
-                    .collect(),
-                suffix: compound.suffix.to_owned(),
-                extension: compound.extension.to_owned(),
-            })
-            .collect();
+        let compounds = CompoundMatcher::compile(term, extra);
         if parsed.is_none() && compounds.is_empty() {
             return None;
         }
         let (literal, extension) = term.split_at(term.find('.').unwrap_or(term.len()));
-        let mut by_initial = HashMap::<_, Vec<_>>::new();
-        if let Some(parsed) = &parsed {
-            for (word, gap) in expand(parsed, extra) {
-                if let Some(initial) = word.chars().next().filter(|_| word != parsed.literal) {
-                    by_initial
-                        .entry(filename::fold_width(initial).to_lowercase().next().unwrap())
-                        .or_default()
-                        .push((word, gap));
-                }
-            }
-        }
-        // Compounds have their own leading text and segment dictionaries, so
-        // only reject initials when the literal and word index cover all starts.
-        let mut ascii_initials = [!compounds.is_empty(); 128];
-        let literal_initial = literal.as_bytes()[0] as char;
-        for initial in by_initial.keys().copied().chain([literal_initial]) {
-            if initial.is_ascii() {
-                ascii_initials[initial.to_ascii_lowercase() as usize] = true;
-                ascii_initials[initial.to_ascii_uppercase() as usize] = true;
-            }
-        }
+        // Literal matches take precedence over dictionary spellings for highlighting.
+        let gap = parsed.as_ref().is_some_and(|term| term.attached.is_empty());
+        let readings = parsed
+            .iter()
+            .flat_map(|term| expand(term, extra))
+            .filter(|(word, _)| word != literal);
+        let words = index_by_initial(std::iter::once((literal.to_owned(), gap)).chain(readings));
         Some(Self {
-            literal: literal.to_owned(),
-            ascii_initials,
             extension: extension.to_owned(),
-            allow_extension_gap: parsed
-                .as_ref()
-                .is_some_and(|parsed| parsed.attached.is_empty()),
-            words: by_initial,
+            words,
             compounds,
         })
     }
 
-    /// Whether dotted filename queries can use the optional relevance tier.
     pub fn has_filename_priority(&self) -> bool {
         !self.extension.is_empty()
     }
 
-    /// Return the best filename tier for any matching span, or None on a miss.
+    // The highlighter stops at the first span. Ranking also considers later
+    // spans, since an early extension may be part of a name like .txt.bak.
+    fn visit_stems(
+        &self,
+        text: &str,
+        ignore_case: bool,
+        mut visit: impl FnMut(usize, &str, FilenameExtension<'_>) -> bool,
+    ) {
+        let mut check = |end, gap| {
+            let byte = text.char_indices().nth(end).map_or(text.len(), |(i, _)| i);
+            visit(
+                end,
+                &text[byte..],
+                FilenameExtension::new(&self.extension, gap),
+            )
+        };
+        let Some(first) = text.chars().next() else {
+            return;
+        };
+        let initial = filename::fold_width(first).to_lowercase().next().unwrap();
+        for (word, gap) in self.words.get(&initial).into_iter().flatten() {
+            if filename::literal_prefix(text, word, ignore_case)
+                && check(word.chars().count(), *gap)
+            {
+                return;
+            }
+        }
+        for compound in &self.compounds {
+            if compound.visit_ends(text, ignore_case, &mut check) {
+                return;
+            }
+        }
+    }
+
     pub fn match_quality(&self, text: &str, ignore_case: bool) -> Option<u8> {
         if !self.has_filename_priority() {
             return self.find(text, 0, ignore_case).map(|_| 0);
         }
         let mut best = None;
-        let literal_initial = self.literal.as_bytes()[0].to_ascii_lowercase() as char;
-        for (offset, first) in text.char_indices() {
-            let initial = filename::fold_width(first).to_lowercase().next().unwrap();
-            let tail = &text[offset..];
-            let at_component_start = offset == 0
-                || text[..offset]
-                    .chars()
-                    .next_back()
-                    .is_some_and(filename::is_component_boundary);
-            let candidates = self
-                .words
-                .get(&initial)
-                .into_iter()
-                .flatten()
-                .map(|(word, gap)| (word.as_str(), *gap))
-                .chain(
-                    (initial == literal_initial)
-                        .then_some((self.literal.as_str(), self.allow_extension_gap)),
-                );
-            for (stem, gap) in candidates {
-                if let Some(quality) =
-                    self.filename_quality(tail, stem, ignore_case, at_component_start, gap)
-                {
-                    best = Some(best.map_or(quality, |value: u8| value.max(quality)));
-                    if best == Some(filename::MAX_PRIORITY) {
-                        return best.map(|quality| filename::encode_priority(quality, false));
-                    }
-                }
+        let mut at_component_start = true;
+        for (offset, ch) in text.char_indices() {
+            self.visit_stems(&text[offset..], ignore_case, |_, tail, extension| {
+                best = best.max(extension.match_quality(tail, ignore_case, at_component_start));
+                best == Some(filename::MAX_PRIORITY)
+            });
+            if best == Some(filename::MAX_PRIORITY) {
+                break;
             }
-            for compound in &self.compounds {
-                compound.visit_ends(tail, ignore_case, |end, gap| {
-                    let byte = tail.char_indices().nth(end).map_or(tail.len(), |(i, _)| i);
-                    let quality = FilenameExtension::new(&compound.extension, gap).match_quality(
-                        &tail[byte..],
-                        ignore_case,
-                        at_component_start,
-                    );
-                    best = best.max(quality);
-                    best == Some(filename::MAX_PRIORITY)
-                });
-                if best == Some(filename::MAX_PRIORITY) {
-                    return best.map(|quality| filename::encode_priority(quality, false));
-                }
-            }
+            at_component_start = filename::is_component_boundary(ch);
         }
         best.map(|quality| filename::encode_priority(quality, false))
     }
 
     pub fn find(&self, text: &str, start: usize, ignore_case: bool) -> Option<(usize, usize)> {
-        let literal_initial = self.literal.as_bytes()[0].to_ascii_lowercase() as char;
-        for (begin, (offset, first)) in text.char_indices().enumerate().skip(start) {
-            if first.is_ascii() && !self.ascii_initials[first as usize] {
-                continue;
-            }
-            let suffix = &text[offset..];
-            let initial = filename::fold_width(first).to_lowercase().next().unwrap();
-            if initial == literal_initial {
-                if let Some(length) = self.match_filename(
-                    suffix,
-                    &self.literal,
-                    ignore_case,
-                    self.allow_extension_gap,
-                ) {
-                    return Some((begin, begin + length));
-                }
-            }
-            if let Some(length) = self.words.get(&initial).and_then(|words| {
-                words
-                    .iter()
-                    .find_map(|(word, gap)| self.match_filename(suffix, word, ignore_case, *gap))
-            }) {
-                return Some((begin, begin + length));
-            }
-            for compound in &self.compounds {
-                let mut result = None;
-                compound.visit_ends(suffix, ignore_case, |end, gap| {
-                    let byte = suffix
-                        .char_indices()
-                        .nth(end)
-                        .map_or(suffix.len(), |(i, _)| i);
-                    if let Some(length) = FilenameExtension::new(&compound.extension, gap)
-                        .match_end(&suffix[byte..], ignore_case)
-                    {
-                        result = Some((begin, begin + end + length));
-                        true
-                    } else {
-                        false
-                    }
-                });
-                if result.is_some() {
-                    return result;
-                }
+        for (begin, (offset, _)) in text.char_indices().enumerate().skip(start) {
+            let mut result = None;
+            self.visit_stems(&text[offset..], ignore_case, |stem, tail, extension| {
+                result = extension
+                    .match_end(tail, ignore_case)
+                    .map(|length| (begin, begin + stem + length));
+                result.is_some()
+            });
+            if result.is_some() {
+                return result;
             }
         }
         None
-    }
-    // A dotted suffix alone can follow extra characters in the same filename.
-    // Return character offsets to match the module's highlighting API.
-    fn match_filename(
-        &self,
-        text: &str,
-        stem: &str,
-        ignore_case: bool,
-        gap: bool,
-    ) -> Option<usize> {
-        if !filename::literal_prefix(text, stem, ignore_case) {
-            return None;
-        }
-        let stem_len = stem.chars().count();
-        if self.extension.is_empty() {
-            return Some(stem_len);
-        }
-        let offset = text
-            .char_indices()
-            .nth(stem_len)
-            .map_or(text.len(), |(offset, _)| offset);
-        FilenameExtension::new(&self.extension, gap)
-            .match_end(&text[offset..], ignore_case)
-            .map(|length| stem_len + length)
-    }
-
-    // Consider later suffixes in case the first occurrence is part of .txt.bak.
-    fn filename_quality(
-        &self,
-        text: &str,
-        stem: &str,
-        ignore_case: bool,
-        at_component_start: bool,
-        gap: bool,
-    ) -> Option<u8> {
-        if !filename::literal_prefix(text, stem, ignore_case) {
-            return None;
-        }
-        let stem_len = stem.chars().count();
-        let offset = text
-            .char_indices()
-            .nth(stem_len)
-            .map_or(text.len(), |(offset, _)| offset);
-        FilenameExtension::new(&self.extension, gap).match_quality(
-            &text[offset..],
-            ignore_case,
-            at_component_start,
-        )
     }
 }
 

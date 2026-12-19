@@ -18,8 +18,9 @@
                       (nucleo-completion-regexp-functions
                        (list (lambda (term) (when (equal term "fo") "alt"))))
                       (nucleo-completion-sort-ties-alphabetically t))
-                  (should (equal (nucleo-completion--fallback-filter
-                                  "fo ba" '("foo-baz" "foo" "alt-bar" "bar"))
+                  (should (equal (car (nucleo-completion--filter-completions
+                                       "" "fo ba" '("foo-baz" "foo" "alt-bar" "bar")
+                                       nil t 0 nil))
                                  '("alt-bar" "foo-baz"))))
                 (should-not (featurep 'nucleo-completion))
                 (should-not (featurep 'nucleo-completion-module))
@@ -42,7 +43,7 @@
 
 (ert-deftest nucleo-completion-native-mixed-parity-test ()
   "Compare small-table native results with the per-term scan."
-  (skip-unless (bound-and-true-p nucleo-completion--native-pattern-groups))
+  (skip-unless (nucleo-completion--module-ready-p))
   (let ((completion-styles '(nucleo))
         (nucleo-completion-languages '(japanese))
         (nucleo-completion-highlight-score-bands t)
@@ -66,7 +67,7 @@
                              "kensaku txt" "kensaku absent"))
               (ert-info ((format "%S, fold %S, lazy %S" query completion-ignore-case
                                  completion-lazy-hilit))
-                (let ((expected (let ((nucleo-completion--native-pattern-groups nil))
+                (let ((expected (cl-letf (((symbol-function 'nucleo-completion--mixed-pattern-groups) #'ignore))
                                   (complete query))))
                   (cl-letf (((symbol-function 'nucleo-completion--mixed-term-candidates)
                              (lambda (&rest _) (error "Unexpected per-term scan"))))
@@ -74,14 +75,14 @@
 
 (ert-deftest nucleo-completion-native-mixed-unsupported-test ()
   "A rejected group must retry all terms before merging expansions."
-  (skip-unless (bound-and-true-p nucleo-completion--native-pattern-groups))
+  (skip-unless (nucleo-completion--module-ready-p))
   (let ((completion-styles '(nucleo))
         (nucleo-completion-languages '(japanese))
         (nucleo-completion--native-regexp-minimum-candidates 1)
-        (scan (symbol-function 'nucleo-completion-candidates-with-options))
+        (scan (symbol-function 'nucleo-completion-scan))
         (query "kensaku cafe")
         (table '("検索café" "検索tea" "tea café")))
-    (cl-letf (((symbol-function 'nucleo-completion-candidates-with-options)
+    (cl-letf (((symbol-function 'nucleo-completion-scan)
                (lambda (pattern &rest args)
                  ;; Only grouped scans can reject a regexp.  The retry
                  ;; without groups still provides normal fuzzy scores.
@@ -96,7 +97,6 @@
   (skip-unless (and (nucleo-completion--module-ready-p)
                     (fboundp 'nucleo-completion-migemo-regexp)))
   (let ((completion-styles '(nucleo))
-        (nucleo-completion--native-pattern-groups nil)
         (nucleo-completion-languages '(japanese))
         (nucleo-completion-regexp-only-match-priority 'before))
     (dolist (nucleo-completion--native-regexp-minimum-candidates '(1 4096))
@@ -150,70 +150,30 @@
     (should (equal (nucleo-completion-tests--plain all)
                    '("foo/bar" "bar/foo" "foobar")))))
 
-(ert-deftest nucleo-completion-module-skips-regexp-filter-for-module-matches-test ()
-  (let ((nucleo-completion-regexp-functions
-         (list (lambda (term)
-                 (when (string= term "nihon")
-                   "日本"))))
-        seen)
-    (cl-letf (((symbol-function 'nucleo-completion-candidates)
-               (lambda (_needle candidates _ignore-case _by-length
-                                _alphabetically _limit
-                                &optional return-all-scores)
-                 (nucleo-completion-tests--bundle
-                  (cl-loop for candidate in candidates
-                           when (string-match-p "roman" candidate)
-                           collect (list candidate 128 nil))
-                  return-all-scores)))
-              ((symbol-function 'nucleo-completion--regexp-match-p)
-               (lambda (regexp-groups candidate)
-                 (push candidate seen)
-                 (cl-every (lambda (regexps)
-                             (cl-some (lambda (regexp)
-                                        (string-match-p regexp candidate))
-                                      regexps))
-                           regexp-groups))))
-      (should (equal (nucleo-completion-tests--plain
-                      (nucleo-completion-all-completions
-                       "nihon" '("roman-nihon" "日本語" "miss")))
-                     '("日本語" "roman-nihon")))
-      (should (equal (nreverse seen) '("日本語" "miss"))))))
+(ert-deftest nucleo-completion-expansion-keeps-overlapping-matches-once-test ()
+  "An expansion can match both a fuzzy hit and an additional candidate."
+  (let ((nucleo-completion-regexp-only-match-priority 'before)
+        (nucleo-completion-regexp-functions
+         (list (lambda (_) "日本\\|roman"))))
+    (nucleo-completion-tests--with-mock-candidates '(("roman-nihon" 128 nil))
+      (dolist (table '(("roman-nihon") ("roman-nihon" "日本語" "miss")))
+        (should (equal (nucleo-completion-tests--plain
+                        (nucleo-completion-all-completions "nihon" table))
+                       (if (cdr table) '("日本語" "roman-nihon") table)))))))
 
-(ert-deftest nucleo-completion-module-skips-regexp-only-pass-when-complete-test ()
-  (let ((nucleo-completion-regexp-functions
-         (list (lambda (term)
-                 (when (string= term "nihon")
-                   "日本")))))
-    (cl-letf (((symbol-function 'nucleo-completion-candidates)
-               (lambda (_needle candidates _ignore-case _by-length
-                                _alphabetically _limit
-                                &optional return-all-scores)
-                 (nucleo-completion-tests--bundle
-                  (mapcar (lambda (candidate)
-                            (list candidate 128 nil))
-                          candidates)
-                  return-all-scores)))
-              ((symbol-function 'nucleo-completion--regexp-match-p)
-               (lambda (&rest _)
-                 (error "complete module results need no regexp-only pass")))
-              ((symbol-function 'nucleo-completion--regexp-only-regexp-groups)
-               (lambda (&rest _)
-                 (error "complete module results need no regexp-only regexps"))))
-      (should (equal (nucleo-completion-tests--plain
-                      (nucleo-completion-all-completions
-                       "nihon" '("roman-nihon" "nihon-roman")))
-                     '("roman-nihon" "nihon-roman"))))))
-
-(ert-deftest nucleo-completion-module-filter-with-scores-keeps-short-score-extra-test ()
-  (cl-letf (((symbol-function 'nucleo-completion-candidates)
+(ert-deftest nucleo-completion-short-score-list-keeps-extra-candidates-test ()
+  (cl-letf (((symbol-function 'nucleo-completion-scan)
              (lambda (_needle _candidates _ignore-case _by-length
                               _alphabetically _limit
-                              &optional return-all-scores)
+                              return-all-scores &rest _options)
                (should return-all-scores)
                '(("foo" "bar") nil (100)))))
-    (should (equal (nucleo-completion--module-filter-with-scores
-                    "f" '("foo" "bar") nil)
-                   '(("foo" . 100) ("bar"))))))
+    (let* ((bundle (nucleo-completion--module-completion-results
+                    "" "f" '("foo" "bar") nil 0 t))
+           (candidates (nucleo-completion--bundle-candidates bundle)))
+      (should (equal candidates '("foo" "bar")))
+      (should (equal (mapcar #'nucleo-completion--candidate-score candidates)
+                     '(100 nil))))))
 
 (provide 'nucleo-completion-filter-tests)
 ;;; nucleo-completion-filter-tests.el ends here

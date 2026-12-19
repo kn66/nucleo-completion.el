@@ -11,6 +11,87 @@
                                  (funcall completion-lazy-hilit-fn
                                           (copy-sequence candidate)))))))
 
+(ert-deftest nucleo-completion-highlight-after-grapheme-test ()
+  "A multi-character grapheme before the match must not shift its face."
+  (skip-unless (nucleo-completion--module-ready-p))
+  (let ((completion-styles '(nucleo))
+        (completion-lazy-hilit nil))
+    (dolist (text '("がb1" "か\u3099b1" "a\u0301b1" "👩‍💻b1"))
+      (let ((row (car (completion-all-completions "b" (list text) nil 1))))
+        (should (equal row text))
+        (should (equal (cl-loop for i below (length row)
+                                when (get-text-property i 'face row) collect i)
+                       (list (string-search "b" text))))))))
+
+(ert-deftest nucleo-completion-highlight-scrubbed-marker-test ()
+  "Precomputed positions refer to the original candidate."
+  (skip-unless (nucleo-completion--module-ready-p))
+  (let ((marker (string #x110000))
+        (completion-styles '(nucleo))
+        (completion-lazy-hilit nil))
+    (dolist (nucleo-completion-scrub-non-unicode-candidates '(nil t))
+      (dolist (example `(("fb" ,(concat "f" marker "bar") (0 2))
+                         ("^foo" ,(concat marker "foo") (1 2 3))))
+        (pcase-let* ((`(,query ,candidate ,expected) example)
+                     (row (car (completion-all-completions
+                                query (list candidate) nil (length query)))))
+          (should (equal row candidate))
+          (should (equal (cl-loop for i below (length row)
+                                  when (get-text-property i 'face row) collect i)
+                         expected)))))))
+
+(ert-deftest nucleo-completion-lazy-highlight-scrubbed-marker-test ()
+  "Suffix matches ignore markers even without precomputed positions."
+  (skip-unless (nucleo-completion--module-ready-p))
+  (let ((completion-styles '(nucleo))
+        (completion-lazy-hilit t)
+        (completion-lazy-hilit-fn nil)
+        (nucleo-completion-max-highlighted-completions 0)
+        (marker (string #x110000)))
+    (dolist (prefix (list "" marker))
+      (let* ((candidate (concat prefix "foo" marker))
+             (row (car (completion-all-completions "foo$" (list candidate) nil 4)))
+             (display (funcall completion-lazy-hilit-fn (copy-sequence row))))
+        (should (equal display candidate))
+        (should (equal (cl-loop for i below (length display)
+                                when (get-text-property i 'face display) collect i)
+                       (if (string-empty-p prefix) '(0 1 2) '(1 2 3))))))))
+
+(ert-deftest nucleo-completion-lazy-highlight-decomposed-kana-test ()
+  "A literal kana elsewhere must not override a normalized match."
+  (skip-unless (nucleo-completion--module-ready-p))
+  (let ((completion-styles '(nucleo))
+        (completion-lazy-hilit t)
+        (completion-lazy-hilit-fn nil))
+    (dolist (nucleo-completion-max-highlighted-completions '(25 0))
+      (dolist (query '("か" "が"))
+        (let* ((candidate (concat "か\u3099く" query))
+               (row (car (completion-all-completions query (list candidate) nil 1)))
+               (display (funcall completion-lazy-hilit-fn (copy-sequence row))))
+          (should (equal display candidate))
+          (should (equal (cl-loop for i below (length display)
+                                  when (get-text-property i 'face display) collect i)
+                         (if (equal query "か") '(3) '(0)))))))))
+
+(ert-deftest nucleo-completion-lazy-highlight-beyond-limit-test ()
+  "Rows after the precomputed positions still follow Nucleo syntax."
+  (skip-unless (nucleo-completion--module-ready-p))
+  (let ((completion-styles '(nucleo))
+        (completion-lazy-hilit t)
+        (completion-lazy-hilit-fn nil)
+        (nucleo-completion-max-highlighted-completions 1))
+    (dolist (example '(("^foo" "foobar" (0 1 2)) ("cafe" "café" (0 1 2 3))
+                       ("x\u0301b" "xb" (0 1))))
+      (pcase-let* ((`(,query ,stem ,expected) example)
+                   (table (list (concat stem "1") (concat stem "2")))
+                   (rows (completion-all-completions query table nil (length query))))
+        (should (= (length rows) 2))
+        (dolist (row rows)
+          (let ((display (funcall completion-lazy-hilit-fn (copy-sequence row))))
+            (should (equal (cl-loop for i below (length display)
+                                    when (get-text-property i 'face display) collect i)
+                           expected))))))))
+
 (ert-deftest nucleo-completion-highlight-limit-sanitizes-test ()
   (let ((nucleo-completion-max-highlighted-completions 3))
     (should (= (nucleo-completion--highlight-limit) 3)))
@@ -29,24 +110,10 @@
   (let ((nucleo-completion-high-score-ratio 'invalid))
     (should (= (nucleo-completion--high-score-ratio) 0.85))))
 
-(ert-deftest nucleo-completion-high-score-skips-exact-word-for-high-score-test ()
-  (let ((nucleo-completion-high-score-ratio 0.85))
-    (cl-letf (((symbol-function 'nucleo-completion--exact-word-match-p)
-               (lambda (&rest _)
-                 (error "High scores need no exact-word regexp"))))
-      (should (nucleo-completion--high-score-p
-               "needle" "candidate" 90 100)))))
-
 (ert-deftest nucleo-completion-high-score-exact-word-tolerates-missing-score-test ()
   (let ((nucleo-completion-high-score-ratio 0.85))
     (should (nucleo-completion--high-score-p "foo" "foo-bar" nil 100))
     (should (nucleo-completion--high-score-p "foo" "foo-bar" 'bad 100))))
-
-(ert-deftest nucleo-completion-exact-word-regexps-cache-test ()
-  (let ((nucleo-completion--exact-word-regexp-cache
-         (make-hash-table :test #'equal)))
-    (should (eq (nucleo-completion--exact-word-regexps "foo bar")
-                (nucleo-completion--exact-word-regexps "foo bar")))))
 
 (ert-deftest nucleo-completion-japanese-highlight-ranges-test ()
   "Highlight complete matches, including Nucleo terms alongside Migemo."
@@ -116,31 +183,12 @@
       (should (equal (match-data) '(2 5)))
       (should (get-text-property 2 'face result)))))
 
-(ert-deftest nucleo-completion-highlight-skips-repeated-empty-match-test ()
-  ;; A zero-width match at the end must not rescan the intervening text.
-  (let ((search (symbol-function 'string-match))
-        (candidate (copy-sequence "food"))
-        (hits 0))
-    (cl-letf (((symbol-function 'string-match)
-               (lambda (regexp string &optional start &rest args)
-                 (when (eq string candidate) (cl-incf hits))
-                 (apply search regexp string start args))))
-      (nucleo-completion--highlight-regexp "$" candidate))
-    (should (= hits 1))
-    (should (equal-including-properties candidate "food"))))
-
-(ert-deftest nucleo-completion-highlight-splits-terms-once-test ()
-  (let ((nucleo-completion-regexp-functions nil)
-        (calls 0))
-    (cl-letf (((symbol-function 'nucleo-completion--terms)
-               (lambda (_needle)
-                 (setq calls (1+ calls))
-                 '("fb"))))
-      (should (equal-including-properties
-               (nucleo-completion-highlight "fb" (copy-sequence "foo-baz"))
-               #("foo-baz" 0 1 (face completions-common-part)
-                 4 5 (face completions-common-part))))
-      (should (= calls 1)))))
+(ert-deftest nucleo-completion-highlight-handles-zero-width-regexp-matches-test ()
+  (let ((nucleo-completion-regexp-functions
+         (list (lambda (_) "^\\|oo\\|$"))))
+    (should (equal-including-properties
+             (nucleo-completion-highlight "unmatched" (copy-sequence "food"))
+             #("food" 1 3 (face completions-common-part))))))
 
 (ert-deftest nucleo-completion-precomputed-highlight-test ()
   (should (equal-including-properties
@@ -153,17 +201,6 @@
            (nucleo-completion--highlight-candidate
             "fb" (copy-sequence "foo-baz") nil nil '(-1 4 bad 99))
            #("foo-baz" 4 5 (face completions-common-part)))))
-
-(ert-deftest nucleo-completion-precomputed-highlight-skips-terms-without-functions-test ()
-  (let ((nucleo-completion-regexp-functions nil))
-    (cl-letf (((symbol-function 'nucleo-completion--terms)
-               (lambda (_needle)
-                 (error "Precomputed fuzzy highlight needs no term split"))))
-      (should (equal-including-properties
-               (nucleo-completion-highlight
-                "fb" (copy-sequence "foo-baz") '(0 4))
-               #("foo-baz" 0 1 (face completions-common-part)
-                 4 5 (face completions-common-part)))))))
 
 (ert-deftest nucleo-completion-score-band-highlight-disabled-test ()
   (let ((nucleo-completion-highlight-score-bands nil))
@@ -224,158 +261,59 @@
 
 (ert-deftest nucleo-completion-all-completions-score-band-test ()
   (let ((completion-ignore-case nil)
+        (completion-lazy-hilit-fn nil)
         (nucleo-completion-highlight-score-bands t)
         (nucleo-completion-high-score-ratio 0.85)
-        (nucleo-completion-max-highlighted-completions 10))
-    (cl-letf (((symbol-function 'nucleo-completion-candidates)
-               (lambda (_needle _candidates _ignore-case _by-length
-                                _alphabetically _limit
-                                &optional return-all-scores)
-                 (nucleo-completion-tests--bundle
-                  '(("foo" 100 (0 1)) ("fob" 50 (0 1)))
-                  return-all-scores))))
+        (nucleo-completion-max-highlighted-completions 10)
+        (candidates '("foobar" "foo-bar" "foo_bar" "foo/bar")))
+    (cl-letf (((symbol-function 'nucleo-completion--module-ready-p)
+               (lambda () t)))
+      (nucleo-completion-tests--with-mock-candidates
+          '(("foobar" 100 (0 1)) ("foo-bar" 20 (0 1))
+            ("foo_bar" 15 (0 1)) ("foo/bar" 10 (0 1)))
+        (dolist (completion-lazy-hilit '(nil t))
+          (let ((all (nucleo-completion-all-completions "foo bar" candidates)))
+            (should (equal (nucleo-completion-tests--plain all) candidates))
+            (cl-loop for candidate in all
+                     for high-score-p in '(t t nil t)
+                     do
+                     (when completion-lazy-hilit
+                       (should-not (get-text-property 0 'face candidate))
+                       (setq candidate (funcall completion-lazy-hilit-fn
+                                                (copy-sequence candidate))))
+                     (let ((faces (ensure-list
+                                   (get-text-property 0 'face candidate))))
+                       (if high-score-p
+                           (should (nucleo-completion-tests--high-score-face-p
+                                    faces))
+                         (should (memq 'nucleo-completion-low-score-face
+                                       faces)))))))))))
+
+(ert-deftest nucleo-completion-eager-highlight-limit-zero-test ()
+  (let ((nucleo-completion-max-highlighted-completions 0)
+        (completion-lazy-hilit nil))
+    (nucleo-completion-tests--with-mock-candidates
+        '(("foo" 100 (0 1)) ("fob" 50 (0 1)))
       (let ((all (nucleo-completion-all-completions
                   "fo" '("foo" "fob" "bar"))))
-        (should (equal (nucleo-completion-tests--plain all)
-                       '("foo" "fob")))
-        (should (nucleo-completion-tests--high-score-face-p
-                 (get-text-property 0 'face (car all))))
-        (should (memq 'nucleo-completion-low-score-face
-                      (ensure-list (get-text-property 0 'face (cadr all)))))))))
+        (should (equal (nucleo-completion-tests--plain all) '("foo" "fob")))
+        (dolist (candidate all)
+          (should-not (text-property-not-all
+                       0 (length candidate) 'face nil candidate)))))))
 
-(ert-deftest nucleo-completion-skips-highlight-tables-when-unused-test ()
-  (let ((completion-ignore-case nil)
-        (nucleo-completion-max-highlighted-completions 0)
-        (completion-lazy-hilit nil))
-    (cl-letf (((symbol-function 'nucleo-completion-candidates)
-               (lambda (_needle _candidates _ignore-case _by-length
-                                _alphabetically _limit
-                                &optional return-all-scores)
-                 (nucleo-completion-tests--bundle
-                  '(("foo" 100 (0 1)) ("fob" 50 (0 1)))
-                  return-all-scores)))
-              ((symbol-function 'nucleo-completion--top-info-hash)
-               (lambda (_top-info)
-                 (error "Top-info hash must not be built"))))
-      (should (equal (nucleo-completion-tests--plain
-                      (nucleo-completion-all-completions
-                       "fo" '("foo" "fob" "bar")))
-                     '("foo" "fob"))))))
-
-(ert-deftest nucleo-completion-top-info-hash-skips-size-scan-test ()
-  (let ((original-make-hash-table (symbol-function 'make-hash-table)))
-    (cl-letf (((symbol-function 'make-hash-table)
-               (lambda (&rest args)
-                 (should-not (memq :size args))
-                 (apply original-make-hash-table args))))
-      (let ((table (nucleo-completion--top-info-hash
-                    '(("foo" 100 nil) ("bar" 50 nil)))))
-        (should (equal (nucleo-completion--top-info-score
-                        (gethash "foo" table))
-                       100))))))
-
-(ert-deftest nucleo-completion-eager-score-band-skips-exact-cache-for-high-score-test ()
-  (let ((completion-ignore-case nil)
-        (completion-lazy-hilit nil)
-        (nucleo-completion-highlight-score-bands t)
-        (nucleo-completion-high-score-ratio 0.85)
-        (nucleo-completion-max-highlighted-completions 10)
-        (make-hash-table-calls 0)
-        (original-make-hash-table (symbol-function 'make-hash-table)))
-    (cl-letf (((symbol-function 'make-hash-table)
-               (lambda (&rest args)
-                 (setq make-hash-table-calls (1+ make-hash-table-calls))
-                 (apply original-make-hash-table args)))
-              ((symbol-function 'nucleo-completion--module-ready-p)
-               (lambda () t))
-              ((symbol-function 'nucleo-completion-candidates)
-               (lambda (_needle _candidates _ignore-case _by-length
-                                _alphabetically _limit
-                                &optional return-all-scores)
-                 (nucleo-completion-tests--bundle
-                  '(("foo" 100 (0 1)))
-                  return-all-scores))))
-      (should (equal (nucleo-completion-tests--plain
-                      (nucleo-completion-all-completions
-                       "fo" '("foo" "bar")))
-                     '("foo")))
-      (should (= make-hash-table-calls 3)))))
-
-(ert-deftest nucleo-completion-no-highlight-skips-exact-word-cache-test ()
-  (let ((completion-ignore-case nil)
-        (completion-lazy-hilit nil)
-        (nucleo-completion-highlight-score-bands t)
-        (nucleo-completion-max-highlighted-completions 0)
-        (nucleo-completion-regexp-functions nil)
-        (make-hash-table-calls 0)
-        (original-make-hash-table (symbol-function 'make-hash-table)))
-    (cl-letf (((symbol-function 'make-hash-table)
-               (lambda (&rest args)
-                 (setq make-hash-table-calls (1+ make-hash-table-calls))
-                 (apply original-make-hash-table args)))
-              ((symbol-function 'nucleo-completion--module-ready-p)
-               (lambda () t))
-              ((symbol-function 'nucleo-completion-candidates)
-               (lambda (_needle _candidates _ignore-case _by-length
-                                _alphabetically _limit
-                                &optional return-all-scores)
-                 (nucleo-completion-tests--bundle
-                  '(("foo" 100 nil))
-                  return-all-scores))))
-      (should (equal (nucleo-completion-tests--plain
-                      (nucleo-completion-all-completions
-                       "fo" '("foo" "bar")))
-                     '("foo")))
-      (should (= make-hash-table-calls 2)))))
-
-(ert-deftest nucleo-completion-no-result-skips-exact-word-cache-test ()
-  (let ((completion-ignore-case nil)
-        (completion-lazy-hilit nil)
-        (nucleo-completion-highlight-score-bands t)
-        (nucleo-completion-max-highlighted-completions 10)
-        (nucleo-completion-regexp-functions nil)
-        (make-hash-table-calls 0)
-        (original-make-hash-table (symbol-function 'make-hash-table)))
-    (cl-letf (((symbol-function 'make-hash-table)
-               (lambda (&rest args)
-                 (setq make-hash-table-calls (1+ make-hash-table-calls))
-                 (apply original-make-hash-table args)))
-              ((symbol-function 'nucleo-completion--module-ready-p)
-               (lambda () t))
-              ((symbol-function 'nucleo-completion-candidates)
-               (lambda (&rest _)
-                 '(nil nil nil))))
-      (should-not (nucleo-completion-all-completions
-                   "fo" '("foo" "bar")))
-      (should (= make-hash-table-calls 2)))))
-
-(ert-deftest nucleo-completion-lazy-highlight-avoids-key-allocation-test ()
-  "Avoid allocating stripped keys during lazy highlighting.
-Hash tables keyed on candidate strings rely on the `equal' test,
-which already compares string contents independently of text
-properties.  The lazy highlight lambda must therefore avoid
-allocating a stripped key with `substring-no-properties' on each
-invocation."
+(ert-deftest nucleo-completion-lazy-highlight-keeps-candidate-properties-test ()
   (let ((completion-ignore-case nil)
         (completion-lazy-hilit t)
-        (nucleo-completion-max-highlighted-completions 10)
-        (calls 0))
-    (cl-letf (((symbol-function 'nucleo-completion-candidates)
-               (lambda (_needle _candidates _ignore-case _by-length
-                                _alphabetically _limit
-                                &optional return-all-scores)
-                 (nucleo-completion-tests--bundle '(("foo" 100 (0 1)))
-                                                  return-all-scores)))
-              ((symbol-function 'substring-no-properties)
-               (lambda (string &optional start end)
-                 (setq calls (1+ calls))
-                 (if (or start end)
-                     (substring string (or start 0) end)
-                   (copy-sequence string)))))
-      (nucleo-completion-all-completions "fo" '("foo" "bar"))
-      (setq calls 0)
-      (funcall completion-lazy-hilit-fn (copy-sequence "foo"))
-      (should (= calls 0)))))
+        (nucleo-completion-highlight-score-bands nil)
+        (nucleo-completion-max-highlighted-completions 10))
+    (nucleo-completion-tests--with-mock-candidates '(("fofo" 100 (2 3)))
+      (nucleo-completion-all-completions "fo" '("fofo" "bar"))
+      (let ((candidate (propertize "fofo" 'help-echo "Candidate details")))
+        (should (equal-including-properties
+                 (funcall completion-lazy-hilit-fn candidate)
+                 #("fofo" 0 2 (help-echo "Candidate details")
+                   2 4 (help-echo "Candidate details"
+                        face completions-common-part))))))))
 
 (ert-deftest nucleo-completion-lazy-highlight-does-not-mutate-snapshot-test ()
   (let ((completion-ignore-case nil)
@@ -383,10 +321,10 @@ invocation."
         (nucleo-completion-max-highlighted-completions 10))
     (cl-letf (((symbol-function 'nucleo-completion--module-ready-p)
                (lambda () t))
-              ((symbol-function 'nucleo-completion-candidates)
+              ((symbol-function 'nucleo-completion-scan)
                (lambda (_needle _candidates _ignore-case _by-length
                                 _alphabetically _limit
-                                &optional return-all-scores)
+                                return-all-scores &rest _options)
                  (nucleo-completion-tests--bundle
                   '(("foo" 100 (0 1)) ("fob" 90 (0 1)))
                   return-all-scores))))
@@ -398,7 +336,8 @@ invocation."
         (should (get-text-property 0 'face highlighted))
         (should-not (get-text-property 0 'face (car all)))
         (should-not (get-text-property
-                     0 'face (car nucleo-completion--current-result)))))))
+                     0 'face (car (nucleo-completion--result-candidates
+                                   nucleo-completion--saved-result))))))))
 
 (ert-deftest nucleo-completion-lazy-highlight-survives-eager-preview-test ()
   (skip-unless (and (fboundp 'completion-lazy-hilit)
@@ -446,145 +385,87 @@ invocation."
         (should (memq 'completions-common-part
                       (ensure-list (get-text-property 2 'face candidate))))))))
 
-(ert-deftest nucleo-completion-lazy-score-band-uses-score-property-test ()
+(ert-deftest nucleo-completion-lazy-score-bands-cover-all-candidates-test ()
   (let ((completion-ignore-case nil)
         (completion-lazy-hilit t)
         (nucleo-completion-highlight-score-bands t)
-        (nucleo-completion-high-score-ratio 0.85)
-        (nucleo-completion-max-highlighted-completions 1))
-    (cl-letf (((symbol-function 'nucleo-completion-candidates)
-               (lambda (_needle _candidates _ignore-case _by-length
-                                _alphabetically _limit
-                                &optional return-all-scores)
-                 (list '("foo" "fob")
-                       '(("foo" 100 (0 1)))
-                       (when return-all-scores '(100 50))))))
-      (let* ((all (nucleo-completion-all-completions
-                   "fo" '("foo" "fob" "bar")))
-             (highlighted (funcall completion-lazy-hilit-fn
-                                   (copy-sequence (cadr all)))))
-        (should (equal (nucleo-completion-tests--plain all)
-                       '("foo" "fob")))
-        (should (equal (nucleo-completion--candidate-score
-                        (cadr all))
-                       50))
-        (should (memq 'nucleo-completion-low-score-face
-                      (ensure-list
-                       (get-text-property 0 'face highlighted))))))))
+        (nucleo-completion-high-score-ratio 0.85))
+    (dolist (nucleo-completion-max-highlighted-completions '(0 1))
+      (cl-letf (((symbol-function 'nucleo-completion--module-ready-p) (lambda () t))
+                ((symbol-function 'nucleo-completion-scan)
+                 (lambda (_needle _candidates _ignore-case _by-length
+                                  _alphabetically limit
+                                  return-all-scores &rest _options)
+                   (list '("foo" "fob")
+                         (when (> limit 0) '(("foo" 100 (0 1))))
+                         (when return-all-scores '(100 50))))))
+        (let ((all (nucleo-completion-all-completions "fo" '("foo" "fob" "bar"))))
+          (should (equal (nucleo-completion-tests--plain all) '("foo" "fob")))
+          (let ((high (funcall completion-lazy-hilit-fn (copy-sequence (car all))))
+                (low (funcall completion-lazy-hilit-fn (copy-sequence (cadr all)))))
+            (should (nucleo-completion-tests--high-score-face-p
+                     (get-text-property 0 'face high)))
+            (should (memq 'nucleo-completion-low-score-face
+                          (ensure-list (get-text-property 0 'face low))))))))))
 
-(ert-deftest nucleo-completion-lazy-score-band-uses-full-score-max-test ()
-  (let ((completion-ignore-case nil)
-        (completion-lazy-hilit t)
+(ert-deftest nucleo-completion-japanese-only-score-bands-test ()
+  "All language matches share the high band when no fuzzy match exists."
+  (skip-unless (and (nucleo-completion--module-ready-p)
+                    (fboundp 'nucleo-completion-migemo-regexp)))
+  (let ((nucleo-completion-languages '(japanese))
         (nucleo-completion-highlight-score-bands t)
-        (nucleo-completion-high-score-ratio 0.85)
-        (nucleo-completion-max-highlighted-completions 0))
-    (cl-letf (((symbol-function 'nucleo-completion--module-ready-p)
-               (lambda () t))
-              ((symbol-function 'nucleo-completion-candidates)
-               (lambda (_needle _candidates _ignore-case _by-length
-                                _alphabetically _limit
-                                &optional return-all-scores)
-                 (list '("foo" "fob")
-                       nil
-                       (when return-all-scores '(100 50))))))
-      (let* ((all (nucleo-completion-all-completions
-                   "fo" '("foo" "fob" "bar")))
-             (highlighted (funcall completion-lazy-hilit-fn
-                                   (copy-sequence (car all)))))
-        (should (equal (nucleo-completion-tests--plain all)
-                       '("foo" "fob")))
-        (should (equal (nucleo-completion--candidate-score
-                        (car all))
-                       100))
-        (should (nucleo-completion-tests--high-score-face-p
-                 (get-text-property 0 'face highlighted)))))))
+        (completion-lazy-hilit-fn nil))
+    (dolist (nucleo-completion--native-regexp-minimum-candidates '(1 10))
+      (dolist (completion-lazy-hilit '(nil t))
+        (dolist (nucleo-completion-max-highlighted-completions
+                 (if completion-lazy-hilit '(1 0) '(1)))
+          (let* ((row (car (nucleo-completion-all-completions "kensaku" '("検索"))))
+                 (candidate (if completion-lazy-hilit
+                                (funcall completion-lazy-hilit-fn (copy-sequence row))
+                              row))
+                 (faces (ensure-list (get-text-property 0 'face candidate))))
+            (should (memq 'completions-common-part faces))
+            (should (nucleo-completion-tests--high-score-face-p faces))))))))
 
-(ert-deftest nucleo-completion-lazy-score-band-skips-exact-cache-for-high-score-test ()
-  (let ((completion-ignore-case nil)
-        (completion-lazy-hilit t)
+(ert-deftest nucleo-completion-fallback-has-no-score-band-test ()
+  (let ((completion-lazy-hilit t)
+        (completion-lazy-hilit-fn nil)
         (nucleo-completion-highlight-score-bands t)
-        (nucleo-completion-high-score-ratio 0.85)
-        (nucleo-completion-max-highlighted-completions 0)
-        (make-hash-table-calls 0)
-        (original-make-hash-table (symbol-function 'make-hash-table)))
-    (cl-letf (((symbol-function 'make-hash-table)
-               (lambda (&rest args)
-                 (setq make-hash-table-calls (1+ make-hash-table-calls))
-                 (apply original-make-hash-table args)))
-              ((symbol-function 'nucleo-completion--module-ready-p)
-               (lambda () t))
-              ((symbol-function 'nucleo-completion-candidates)
-               (lambda (_needle _candidates _ignore-case _by-length
-                                _alphabetically _limit
-                                &optional return-all-scores)
-                 (list '("foo")
-                       nil
-                       (when return-all-scores '(100))))))
-      (let ((all (nucleo-completion-all-completions
-                  "fo" '("foo" "bar"))))
-        (should (= make-hash-table-calls 2))
-        (setq make-hash-table-calls 0)
-        (funcall completion-lazy-hilit-fn (copy-sequence (car all)))
-        (should (= make-hash-table-calls 0))))))
+        (nucleo-completion-regexp-functions '(nucleo-completion-tests--nihon-regexp)))
+    (cl-letf (((symbol-function 'nucleo-completion--module-ready-p) #'ignore))
+      (let* ((row (car (nucleo-completion-all-completions "nihon" '("日本"))))
+             (candidate (funcall completion-lazy-hilit-fn (copy-sequence row)))
+             (faces (ensure-list (get-text-property 0 'face candidate))))
+        (should (memq 'completions-common-part faces))
+        (should-not (nucleo-completion-tests--high-score-face-p faces))
+        (should-not (memq 'nucleo-completion-low-score-face faces))))))
 
-(ert-deftest nucleo-completion-lazy-score-band-caches-exact-word-regexps-test ()
+(ert-deftest nucleo-completion-regexp-only-match-highlighting-test ()
   (let ((completion-ignore-case nil)
-        (completion-lazy-hilit t)
-        (nucleo-completion-highlight-score-bands t)
-        (nucleo-completion-max-highlighted-completions 0)
-        (calls 0)
-        (original-exact-word-regexps-1
-         (symbol-function 'nucleo-completion--exact-word-regexps-1)))
-    (cl-letf (((symbol-function 'nucleo-completion-candidates)
-               (lambda (_needle _candidates _ignore-case _by-length
-                                _alphabetically _limit
-                                &optional return-all-scores)
-                 (list '("foo-top" "bar-one" "bar-two")
-                       nil
-                       (when return-all-scores '(100 10 9)))))
-              ((symbol-function 'nucleo-completion--exact-word-regexps-1)
-               (lambda (needle)
-                 (setq calls (1+ calls))
-                 (funcall original-exact-word-regexps-1 needle))))
-      (let ((all (nucleo-completion-all-completions
-                  "foo" '("foo-top" "bar-one" "bar-two"))))
-        (funcall completion-lazy-hilit-fn (copy-sequence (cadr all)))
-        (funcall completion-lazy-hilit-fn (copy-sequence (caddr all)))
-        (should (= calls 1))))))
-
-(ert-deftest nucleo-completion-regexp-only-match-is-high-score-highlighted-test ()
-  (let ((completion-ignore-case nil)
-        (nucleo-completion-highlight-score-bands t)
         (nucleo-completion-high-score-ratio 0.85)
         (nucleo-completion-max-highlighted-completions 10)
+        (nucleo-completion-regexp-only-match-priority 'before)
         (nucleo-completion-regexp-functions
          (list (lambda (term)
-                 (when (string= term "nihon")
-                   "日本")))))
-    (cl-letf (((symbol-function 'nucleo-completion-candidates)
-               (lambda (_needle candidates _ignore-case _by-length
-                                _alphabetically _limit
-                                &optional return-all-scores)
-                 (nucleo-completion-tests--bundle
-                  (cl-loop for candidate in candidates
-                           when (string= candidate "roman-nihon")
-                           collect (list candidate 128 '(0 1)))
-                  return-all-scores))))
-      (let* ((all (nucleo-completion-all-completions
-                   "nihon" '("日本語" "roman-nihon")))
-             (plain (nucleo-completion-tests--plain all))
-             (regexp-only (nth (cl-position "日本語" plain :test #'equal) all))
-             (module-match (nth (cl-position "roman-nihon" plain :test #'equal)
-                                all))
-             (regexp-only-faces (ensure-list
-                                 (get-text-property 0 'face regexp-only)))
-             (module-faces (ensure-list
-                            (get-text-property 0 'face module-match))))
-        (should (equal plain '("日本語" "roman-nihon")))
-        (should (memq 'completions-common-part regexp-only-faces))
-        (should (nucleo-completion-tests--high-score-face-p regexp-only-faces))
-        (should-not (memq 'nucleo-completion-low-score-face regexp-only-faces))
-        (should (nucleo-completion-tests--high-score-face-p module-faces))))))
+                 (when (string= term "nihon") "日本")))))
+    (nucleo-completion-tests--with-mock-candidates
+        '(("roman-nihon" 128 (6 7 8 9 10)))
+      (dolist (completion-lazy-hilit '(nil t))
+        (dolist (nucleo-completion-highlight-score-bands '(nil t))
+          (let* ((all (nucleo-completion-all-completions
+                       "nihon" '("日本語" "roman-nihon")))
+                 (candidate (if completion-lazy-hilit
+                                (funcall completion-lazy-hilit-fn
+                                         (copy-sequence (car all)))
+                              (car all)))
+                 (faces (ensure-list (get-text-property 0 'face candidate))))
+            (should (equal (nucleo-completion-tests--plain all)
+                           '("日本語" "roman-nihon")))
+            (should (memq 'completions-common-part faces))
+            (should (eq (and (nucleo-completion-tests--high-score-face-p faces)
+                             t)
+                        nucleo-completion-highlight-score-bands))
+            (should-not (memq 'nucleo-completion-low-score-face faces))))))))
 
 (ert-deftest nucleo-completion-space-separated-highlight-test ()
   (should (equal-including-properties
@@ -606,53 +487,50 @@ invocation."
              #("日本語" 0 3 (face completions-common-part))))))
 
 
-(ert-deftest nucleo-completion-lazy-expansion-cache-is-per-result-test ()
+(ert-deftest nucleo-completion-lazy-highlight-keeps-each-results-expansions-test ()
   (let ((completion-lazy-hilit t)
         (completion-ignore-case nil)
-        (nucleo-completion-tests--regexp-calls 0)
         (nucleo-completion-regexp-functions
-         (list #'nucleo-completion-tests--nihon-regexp)))
-    (cl-letf (((symbol-function 'nucleo-completion--module-ready-p) (lambda () nil)))
-      (nucleo-completion-all-completions "nihon" '("日本語" "日本史" "nihon"))
+         (list (lambda (term)
+                 (cdr (assoc term '(("nihon" . "日本") ("go" . "語"))))))))
+    (cl-letf (((symbol-function 'nucleo-completion--module-ready-p)
+               (lambda () nil)))
+      (nucleo-completion-all-completions "nihon" '("日本語" "nihon"))
       (let ((first completion-lazy-hilit-fn))
-        (should (= nucleo-completion-tests--regexp-calls 1))
-        (dolist (candidate '("日本語" "日本史" "nihon"))
-          (funcall first (copy-sequence candidate)))
-        (should (= nucleo-completion-tests--regexp-calls 1))
         (nucleo-completion-all-completions "nihon go" '("日本語" "nihon-go"))
         (let ((second completion-lazy-hilit-fn)
-              (calls nucleo-completion-tests--regexp-calls))
-          (should (> calls 1))
-          (let ((nucleo-completion-regexp-functions nil)
-                (nucleo-completion-regexp-minimum-term-length 100)
-                (completion-ignore-case t))
-            (with-temp-buffer
-              (should (get-text-property 0 'face (funcall first (copy-sequence "日本語"))))
-              (should (get-text-property 0 'face (funcall second (copy-sequence "日本語"))))
-              (should-not (get-text-property 0 'face (funcall first (copy-sequence "NIHON"))))))
-          (should (= nucleo-completion-tests--regexp-calls calls)))))))
+              (nucleo-completion-regexp-functions nil)
+              (completion-ignore-case t))
+          (with-temp-buffer
+            (should (equal-including-properties
+                     (funcall first (copy-sequence "日本語"))
+                     #("日本語" 0 2 (face completions-common-part))))
+            (should (equal-including-properties
+                     (funcall second (copy-sequence "日本語"))
+                     #("日本語" 0 3 (face completions-common-part))))
+            (should-not (get-text-property
+                         0 'face (funcall first (copy-sequence "NIHON"))))))))))
 
-(ert-deftest nucleo-completion-interrupted-lazy-expansion-cache-test ()
+(ert-deftest nucleo-completion-interrupted-lazy-highlight-keeps-expansions-test ()
   (let ((completion-lazy-hilit t)
         (nucleo-completion-highlight-score-bands t)
-        (nucleo-completion-tests--regexp-calls 0)
         (nucleo-completion-regexp-functions
-         (list #'nucleo-completion-tests--nihon-regexp))
+         (list (lambda (term)
+                 (when (string= term "nihon") "日本"))))
         (table '("日本語" "日本史" "nihon")))
-    (cl-letf (((symbol-function 'nucleo-completion--module-ready-p) (lambda () nil)))
+    (cl-letf (((symbol-function 'nucleo-completion--module-ready-p)
+               (lambda () nil)))
       (nucleo-completion-all-completions "nihon" table)
-      (let ((old-callback completion-lazy-hilit-fn)
-            (unread-command-events (list ?x)))
-        (should (nucleo-completion-all-completions "nihon" table))
-        (should-not (eq old-callback completion-lazy-hilit-fn)))
-      (let ((calls nucleo-completion-tests--regexp-calls)
-            (candidate (propertize "日本語" 'nucleo-completion-score 100)))
-        (dolist (_ (number-sequence 1 3))
-          (let ((result (funcall completion-lazy-hilit-fn (copy-sequence candidate))))
-            (should (get-text-property 0 'face result))
-            (should-not (memq 'nucleo-completion-high-score-face
-                              (ensure-list (get-text-property 0 'face result))))))
-        (should (= calls nucleo-completion-tests--regexp-calls))))))
+      (let ((unread-command-events (list ?x)))
+        (should (equal (nucleo-completion-tests--plain
+                        (nucleo-completion-all-completions "nihon" table))
+                       table)))
+      (let* ((nucleo-completion-regexp-functions nil)
+             (candidate (propertize "日本語" 'nucleo-completion-score 100))
+             (result (funcall completion-lazy-hilit-fn candidate))
+             (faces (ensure-list (get-text-property 0 'face result))))
+        (should (memq 'completions-common-part faces))
+        (should-not (memq 'nucleo-completion-high-score-face faces))))))
 
 (provide 'nucleo-completion-highlight-tests)
 ;;; nucleo-completion-highlight-tests.el ends here

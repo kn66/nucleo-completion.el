@@ -24,11 +24,8 @@
                             (replace . "ba") (clear . "")))
               (let* ((nucleo-completion-regexp-functions
                       (and expanders (list #'identity)))
-                     (nucleo-completion--current-prefix (if same-prefix "" "/"))
-                     (nucleo-completion--current-pattern "fo")
-                     (nucleo-completion--current-result (and snapshot '("foobar")))
-                     (nucleo-completion--current-context
-                      (nucleo-completion--completion-context cached-table nil nil))
+                     (nucleo-completion--saved-result nil)
+                     (nucleo-completion--filtering-p nil)
                      (table (if same-table cached-table other-table))
                      (predicate (unless same-predicate #'identity))
                      (completion-regexp-list (unless same-regexp '(".*")))
@@ -42,6 +39,10 @@
                                      '("foobar" . 6)
                                    '("foobar"))))
                      actual)
+                (when snapshot
+                  (nucleo-completion--record-current-result
+                   (if same-prefix "" "/") "fo" cached-table
+                   (nucleo-completion--completion-context cached-table nil nil)))
                 (cl-letf (((symbol-function 'input-pending-p)
                            (lambda (&rest _) (eq interruption 'input)))
                           ((symbol-function (cdr entry))

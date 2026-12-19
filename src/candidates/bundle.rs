@@ -1,175 +1,17 @@
 //! Build Emacs result lists, keeping scores and highlight positions aligned.
 
-use emacs::{Env, IntoLisp, Result, Value};
-use nucleo_matcher::pattern::Pattern;
+use emacs::{Env, Result, Value};
+use nucleo_matcher::{pattern::Pattern, Matcher};
 
-use super::scoring::{RegexpOnlyCandidate, ScoredCandidateEntry};
+use super::scoring::CandidateScan;
 use super::{input_pending, interrupt_after_processed};
-use crate::matcher::{matched_indices_into, with_matcher, MatchIndicesScratch};
+use crate::matcher::matched_indices;
 
-fn indices_to_lisp<'e>(env: &'e Env, indices: &[u32]) -> Result<Value<'e>> {
-    let mut result = env.intern("nil")?;
-    for &index in indices.iter().rev() {
-        result = env.cons(index.into_lisp(env)?, result)?;
-    }
-    Ok(result)
+pub(super) fn interrupted_bundle(env: &Env) -> Result<Value<'_>> {
+    env.list((env.intern("nucleo-completion-interrupted")?, (), ()))
 }
 
-fn build_list_3<'e>(env: &'e Env, a: Value<'e>, b: Value<'e>, c: Value<'e>) -> Result<Value<'e>> {
-    let nil = env.intern("nil")?;
-    env.cons(a, env.cons(b, env.cons(c, nil)?)?)
-}
-
-pub(super) fn interrupted_bundle<'e>(env: &'e Env) -> Result<Value<'e>> {
-    let nil = env.intern("nil")?;
-    let sentinel = env.intern("nucleo-completion-interrupted")?;
-    build_list_3(env, sentinel, nil, nil)
-}
-
-fn build_scored_candidate_list<'e, T>(env: &'e Env, matches: &[T]) -> Result<Option<Value<'e>>>
-where
-    T: ScoredCandidateEntry<'e>,
-{
-    let nil = env.intern("nil")?;
-    let mut candidates_list = nil;
-    let mut processed_count = 0;
-    for scored in matches.iter().rev() {
-        candidates_list = env.cons(scored.value(), candidates_list)?;
-        processed_count += 1;
-        if interrupt_after_processed(env, processed_count)? {
-            return Ok(None);
-        }
-    }
-    Ok(Some(candidates_list))
-}
-
-fn build_scored_top_info<'e, T>(
-    env: &'e Env,
-    pattern: &Pattern,
-    matches: &[T],
-    highlight_limit: usize,
-) -> Result<Option<Value<'e>>>
-where
-    T: ScoredCandidateEntry<'e>,
-{
-    build_scored_top_info_onto(env, pattern, matches, highlight_limit, env.intern("nil")?)
-}
-
-fn build_scored_top_info_onto<'e, T>(
-    env: &'e Env,
-    pattern: &Pattern,
-    matches: &[T],
-    highlight_limit: usize,
-    tail: Value<'e>,
-) -> Result<Option<Value<'e>>>
-where
-    T: ScoredCandidateEntry<'e>,
-{
-    let nil = env.intern("nil")?;
-    let mut top_info = tail;
-    let mut scratch = MatchIndicesScratch::default();
-    let mut processed_count = 0;
-    for scored in matches.iter().take(highlight_limit).rev() {
-        let value = scored.value();
-        let text: String = value.into_rust()?;
-        let indices_value = with_matcher(|matcher| {
-            match matched_indices_into(pattern, &text, matcher, &mut scratch) {
-                Some(indices) => indices_to_lisp(env, indices),
-                None => Ok(nil),
-            }
-        })?;
-        let entry = env.cons(
-            value,
-            env.cons(
-                scored.score().into_lisp(env)?,
-                env.cons(indices_value, nil)?,
-            )?,
-        )?;
-        top_info = env.cons(entry, top_info)?;
-        processed_count += 1;
-        if interrupt_after_processed(env, processed_count)? {
-            return Ok(None);
-        }
-    }
-    Ok(Some(top_info))
-}
-
-fn build_scored_full_scores<'e, T>(
-    env: &'e Env,
-    matches: &[T],
-    return_all_scores: bool,
-) -> Result<Option<Value<'e>>>
-where
-    T: ScoredCandidateEntry<'e>,
-{
-    let nil = env.intern("nil")?;
-    if !return_all_scores {
-        return Ok(Some(nil));
-    }
-
-    let mut full_scores = nil;
-    let mut processed_count = 0;
-    for scored in matches.iter().rev() {
-        full_scores = env.cons(scored.score().into_lisp(env)?, full_scores)?;
-        processed_count += 1;
-        if interrupt_after_processed(env, processed_count)? {
-            return Ok(None);
-        }
-    }
-    Ok(Some(full_scores))
-}
-
-pub(super) fn build_scored_candidate_bundle<'e, T>(
-    env: &'e Env,
-    pattern: &Pattern,
-    matches: &[T],
-    highlight_limit: usize,
-    return_all_scores: bool,
-    regexp_only: Option<&[RegexpOnlyCandidate<'e>]>,
-) -> Result<Value<'e>>
-where
-    T: ScoredCandidateEntry<'e>,
-{
-    let Some(candidates_list) = build_scored_candidate_list(env, matches)? else {
-        return interrupted_bundle(env);
-    };
-    if input_pending(env)? {
-        return interrupted_bundle(env);
-    }
-    let Some(top_info) = build_scored_top_info(env, pattern, matches, highlight_limit)? else {
-        return interrupted_bundle(env);
-    };
-    if input_pending(env)? {
-        return interrupted_bundle(env);
-    }
-    let Some(full_scores) = build_scored_full_scores(env, matches, return_all_scores)? else {
-        return interrupted_bundle(env);
-    };
-    if input_pending(env)? {
-        return interrupted_bundle(env);
-    }
-    if let Some(regexp_only) = regexp_only {
-        let mut extras = env.intern("nil")?;
-        for (index, candidate) in regexp_only.iter().rev().enumerate() {
-            extras = env.cons(candidate.value, extras)?;
-            if interrupt_after_processed(env, index + 1)? {
-                return interrupted_bundle(env);
-            }
-        }
-        if input_pending(env)? {
-            return interrupted_bundle(env);
-        }
-        let tail = env.cons(extras, env.intern("nil")?)?;
-        env.cons(
-            candidates_list,
-            env.cons(top_info, env.cons(full_scores, tail)?)?,
-        )
-    } else {
-        build_list_3(env, candidates_list, top_info, full_scores)
-    }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy)]
 pub(super) enum RegexpPriority {
     Before,
     After,
@@ -186,102 +28,97 @@ impl RegexpPriority {
     }
 }
 
-// Construct each result directly in reverse order, keeping the fuzzy highlight
-// limit independent of the number of promoted regexp matches.
-#[allow(
-    clippy::too_many_arguments,
-    reason = "Bundle assembly keeps options explicit"
-)]
-pub(super) fn build_merged_bundle<'e, T: ScoredCandidateEntry<'e>>(
+#[allow(clippy::too_many_arguments, reason = "Emacs result fields")]
+pub(super) fn build_bundle<'e>(
     env: &'e Env,
     pattern: &Pattern,
-    matches: &[T],
-    extras: &[RegexpOnlyCandidate<'e>],
-    priority: RegexpPriority,
+    matcher: &mut Matcher,
+    scan: CandidateScan<'e>,
     highlight_limit: usize,
-    return_all_scores: bool,
-    include_top_info: bool,
+    all_scores: bool,
+    priority: RegexpPriority,
+    include_top: bool,
 ) -> Result<Value<'e>> {
+    let CandidateScan {
+        matches,
+        regexp_only,
+    } = scan;
+    let nil = env.intern("nil")?;
     let mut before = Vec::new();
     let mut after = Vec::new();
-    for (index, candidate) in extras.iter().enumerate() {
-        if priority.promotes(candidate.non_ascii) {
-            before.push(candidate.value);
+    for (i, extra) in regexp_only.iter().enumerate() {
+        if priority.promotes(extra.non_ascii) {
+            before.push(extra.value);
         } else {
-            after.push(candidate.value);
+            after.push(extra.value);
         }
-        if interrupt_after_processed(env, index + 1)? {
+        if interrupt_after_processed(env, i + 1)? {
             return interrupted_bundle(env);
         }
     }
-    let nil = env.intern("nil")?;
-    let score = matches.first().map_or(1, |candidate| candidate.score());
-    // The compatibility merge extends full scores only when fuzzy scores exist.
-    let return_all_scores = return_all_scores && !matches.is_empty();
-    let mut candidates = nil;
-    let mut scores = nil;
-    let mut count = 0;
-    let mut tail = nil;
-    if include_top_info {
-        for &value in after.iter().rev() {
-            let entry = build_list_3(env, value, score.into_lisp(env)?, nil)?;
-            tail = env.cons(entry, tail)?;
-            count += 1;
-            if interrupt_after_processed(env, count)? {
-                return interrupted_bundle(env);
+    let best = matches.first().map_or(1, |row| row.score);
+    // Synthetic highlight entries and merged rows share a polling interval.
+    let mut processed = 0;
+    let mut prepend_extras =
+        |side: &[Value<'e>], mut top: Value<'e>| -> Result<Option<Value<'e>>> {
+            if include_top {
+                for &value in side.iter().rev() {
+                    top = env.cons(env.list((value, best, nil))?, top)?;
+                    processed += 1;
+                    if interrupt_after_processed(env, processed)? {
+                        return Ok(None);
+                    }
+                }
             }
-        }
-    }
-    let Some(mut top) = build_scored_top_info_onto(env, pattern, matches, highlight_limit, tail)?
-    else {
+            Ok(Some(top))
+        };
+    let Some(mut top) = prepend_extras(&after, nil)? else {
         return interrupted_bundle(env);
     };
-    if include_top_info {
-        for &value in before.iter().rev() {
-            let entry = build_list_3(env, value, score.into_lisp(env)?, nil)?;
-            top = env.cons(entry, top)?;
-            count += 1;
-            if interrupt_after_processed(env, count)? {
-                return interrupted_bundle(env);
+    // Only fuzzy hits consume highlight slots.
+    for (i, row) in matches.iter().take(highlight_limit).rev().enumerate() {
+        let text: String = row.value.into_rust()?;
+        let mut indices = nil;
+        if let Some(positions) = matched_indices(pattern, &text, matcher) {
+            for index in positions.into_iter().rev() {
+                indices = env.cons(index, indices)?;
             }
         }
-    }
-    for &value in after.iter().rev() {
-        candidates = env.cons(value, candidates)?;
-        if return_all_scores {
-            scores = env.cons(score.into_lisp(env)?, scores)?;
-        }
-        count += 1;
-        if interrupt_after_processed(env, count)? {
+        top = env.cons(env.list((row.value, row.score, indices))?, top)?;
+        if interrupt_after_processed(env, i + 1)? {
             return interrupted_bundle(env);
         }
     }
-    for candidate in matches.iter().rev() {
-        candidates = env.cons(candidate.value(), candidates)?;
-        if return_all_scores {
-            scores = env.cons(candidate.score().into_lisp(env)?, scores)?;
-        }
-        count += 1;
-        if interrupt_after_processed(env, count)? {
-            return interrupted_bundle(env);
-        }
-    }
-    for &value in before.iter().rev() {
+    let Some(top) = prepend_extras(&before, top)? else {
+        return interrupted_bundle(env);
+    };
+    let mut candidates = nil;
+    let mut scores = nil;
+    let rows = before
+        .iter()
+        .map(|&value| (value, best))
+        .chain(matches.iter().map(|row| (row.value, row.score)))
+        .chain(after.iter().map(|&value| (value, best)));
+    for (value, score) in rows.rev() {
         candidates = env.cons(value, candidates)?;
-        if return_all_scores {
-            scores = env.cons(score.into_lisp(env)?, scores)?;
+        // No full score list exists when all matches are regexp-only.
+        if all_scores && !matches.is_empty() {
+            scores = env.cons(score, scores)?;
         }
-        count += 1;
-        if interrupt_after_processed(env, count)? {
+        processed += 1;
+        if interrupt_after_processed(env, processed)? {
             return interrupted_bundle(env);
         }
     }
     if input_pending(env)? {
         return interrupted_bundle(env);
     }
-    let fuzzy_span = env.cons(before.len().into_lisp(env)?, matches.len().into_lisp(env)?)?;
-    let tail = env.cons(fuzzy_span, nil)?;
-    env.cons(candidates, env.cons(top, env.cons(scores, tail)?)?)
+    env.list((
+        candidates,
+        top,
+        scores,
+        env.cons(before.len(), matches.len())?,
+    ))
 }
 
 #[cfg(test)]

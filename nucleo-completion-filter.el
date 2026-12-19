@@ -18,33 +18,6 @@
 (require 'nucleo-completion-ranking)
 (require 'nucleo-completion-native)
 
-(defun nucleo-completion--fallback-filter
-    (needle candidates &optional prefix)
-  "Filter CANDIDATES against NEEDLE and sort fallback ties.
-PREFIX is used to interpret minibuffer history entries.  The
-fallback does not compute scores, so every filtered candidate is
-treated as equal-scoring for tie sorting."
-  (nucleo-completion--fallback-sort
-   (nucleo-completion--regexp-filter needle candidates)
-   prefix))
-
-(defun nucleo-completion--module-filter (needle candidates ignore-case)
-  "Filter and sort CANDIDATES against NEEDLE with the Rust module.
-Honor IGNORE-CASE."
-  (let ((completion-ignore-case ignore-case))
-    (car (nucleo-completion--module-completion-results
-          "" needle candidates nil 0 nil))))
-
-(defun nucleo-completion--module-filter-with-scores
-    (needle candidates ignore-case)
-  "Filter CANDIDATES against NEEDLE with the Rust module and keep scores.
-Honor IGNORE-CASE.  The result is an alist of (CANDIDATE . SCORE)."
-  (let ((completion-ignore-case ignore-case))
-    (pcase-let ((`(,cands ,_bundle ,_top-info ,scores)
-                 (nucleo-completion--module-completion-results
-                  "" needle candidates nil 0 t)))
-      (nucleo-completion--candidates-with-scores cands scores))))
-
 (defun nucleo-completion--common-literal-p (term candidates)
   "Return non-nil if all CANDIDATES already contain plain TERM.
 For example, a shared file extension cannot narrow the list.  Only
@@ -96,10 +69,10 @@ still uses all terms for ranking and highlighting."
 PREFIX is used to interpret minibuffer history entries.  MODULE-P
 selects the Rust module path.  EXPANDED-REGEXP-P, HIGHLIGHT-LIMIT,
 and NEED-FULL-SCORES are passed through when the module path is used.
-The return value has the shape (ALL BUNDLE TOP-INFO FULL-SCORES)."
+Return a (CANDIDATES TOP-INFO FULL-SCORES) bundle."
   (cond
    ((or (null all) (string= needle ""))
-    (list all nil nil nil))
+    (list all nil nil))
    (module-p
     (let* ((terms (and expanded-regexp-p (nucleo-completion--terms needle)))
            ;; The grouped subsequence scan is sufficient for plain ASCII.
@@ -112,8 +85,8 @@ The return value has the shape (ALL BUNDLE TOP-INFO FULL-SCORES)."
            (threshold nucleo-completion--native-regexp-minimum-candidates)
            (nucleo-completion--native-regexp-minimum-candidates
             (if (and mixed (length> all (1- threshold))) 1 threshold))
-           (native (and mixed nucleo-completion--native-pattern-groups
-                        (nucleo-completion--native-completion-results
+           (native (and mixed
+                        (nucleo-completion--module-completion-results
                          prefix needle all expanded-regexp-p highlight-limit
                          need-full-scores terms))))
       (if (consp native)
@@ -123,8 +96,10 @@ The return value has the shape (ALL BUNDLE TOP-INFO FULL-SCORES)."
           (nucleo-completion--module-completion-results
            prefix needle matches expanded-regexp-p highlight-limit need-full-scores)))))
    (t
-    (list (nucleo-completion--fallback-filter needle all prefix)
-          nil nil nil))))
+    ;; Without native scores every match is tied.
+    (list (nucleo-completion--fallback-sort
+           (nucleo-completion--regexp-filter needle all) prefix)
+          nil nil))))
 
 (provide 'nucleo-completion-filter)
 ;;; nucleo-completion-filter.el ends here

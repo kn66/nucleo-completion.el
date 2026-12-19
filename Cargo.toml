@@ -1,6 +1,6 @@
 [package]
 name = "nucleo-completion-module"
-version = "0.1.21"
+version = "0.1.22"
 edition = "2021"
 rust-version = "1.85"
 license = "GPL-3.0-or-later"
@@ -19,6 +19,7 @@ nucleo-matcher = { path = "vendor/nucleo-matcher", version = "0.3.1" }
 regex = "=1.13.1"
 pinyin = { version = "0.11", default-features = false, features = ["plain", "heteronym", "with_tone_num_end"] }
 rustmigemo = { path = "vendor/rustmigemo", version = "0.1.7-dev.0" }
+unicode-segmentation = "1.10"
 
 [profile.release]
 codegen-units = 1

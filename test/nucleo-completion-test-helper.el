@@ -55,13 +55,14 @@ populated when RETURN-ALL-SCORES is non-nil."
   (nucleo-completion--completion-context table pred regexp-list))
 
 (defmacro nucleo-completion-tests--with-mock-candidates (triples &rest body)
-  "Stub `nucleo-completion-candidates' in BODY.
+  "Stub `nucleo-completion-scan' in BODY.
 The stub returns TRIPLES wrapped as a module-result bundle."
   (declare (indent 1))
-  `(cl-letf (((symbol-function 'nucleo-completion-candidates)
+  `(cl-letf (((symbol-function 'nucleo-completion--module-ready-p) (lambda () t))
+             ((symbol-function 'nucleo-completion-scan)
               (lambda (_needle _candidates _ignore-case _by-length
                                _alphabetically _limit
-                               &optional return-all-scores)
+                               return-all-scores &rest _options)
                 (nucleo-completion-tests--bundle ,triples
                                                  return-all-scores))))
      ,@body))

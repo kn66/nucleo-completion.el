@@ -1,14 +1,11 @@
 //! Reuse Nucleo's matcher for candidate scoring and highlight positions.
 
-use std::cell::RefCell;
-
 use nucleo_matcher::pattern::{CaseMatching, Pattern};
 use nucleo_matcher::{Config, Matcher, Utf32Str};
+use unicode_segmentation::UnicodeSegmentation;
 
-#[derive(Default)]
-pub(crate) struct MatchIndicesScratch {
-    utf32_buf: Vec<char>,
-    indices: Vec<u32>,
+pub(crate) fn new_matcher() -> Matcher {
+    Matcher::new(Config::DEFAULT.match_paths())
 }
 
 pub(crate) fn case_matching(ignore_case: bool) -> CaseMatching {
@@ -19,51 +16,34 @@ pub(crate) fn case_matching(ignore_case: bool) -> CaseMatching {
     }
 }
 
-thread_local! {
-    /// Matcher cached on the main Emacs thread for serial scoring and
-    /// for the small post-sort indices pass.  Reused across module
-    /// invocations so that we do not pay for `Matcher::new` per call.
-    static MATCHER: RefCell<Matcher> =
-        RefCell::new(Matcher::new(Config::DEFAULT.match_paths()));
-}
-
-pub(crate) fn with_matcher<T>(function: impl FnOnce(&mut Matcher) -> T) -> T {
-    MATCHER.with(|matcher| function(&mut matcher.borrow_mut()))
-}
-
-/// Compute the highlight indices for one already-matched candidate.
-///
-/// `pattern.indices` re-runs the dynamic-programming match in order to
-/// record positions, but the call only happens for the at most
-/// `highlight_limit` top-ranked candidates and so its cost is bounded
-/// by a small constant (default 25) regardless of the candidate-set
-/// size.  The scratch vectors are reused across top-info entries so
-/// the bounded second pass does not allocate fresh UTF-32 or index
-/// buffers per highlighted candidate.  Score and indices share the
-/// underlying algorithm; coalescing them into a single per-candidate
-/// call would force storing indices for every match instead of just for
-/// the top-ranked few, so the deliberate two-phase shape is retained.
-pub(crate) fn matched_indices_into<'a>(
+// Only the top matches need positions. Terms can overlap or occur out of order.
+pub(crate) fn matched_indices(
     pattern: &Pattern,
     text: &str,
     matcher: &mut Matcher,
-    scratch: &'a mut MatchIndicesScratch,
-) -> Option<&'a [u32]> {
-    scratch.indices.clear();
-    pattern.indices(
-        Utf32Str::new(text, &mut scratch.utf32_buf),
-        matcher,
-        &mut scratch.indices,
-    )?;
-    scratch.indices.sort_unstable();
-    scratch.indices.dedup();
-    Some(&scratch.indices)
-}
+) -> Option<Vec<u32>> {
+    let mut indices = Vec::new();
+    let mut buffer = Vec::new();
+    let candidate = Utf32Str::new(text, &mut buffer);
+    pattern.indices(candidate, matcher, &mut indices)?;
+    indices.sort_unstable();
+    indices.dedup();
 
-#[cfg(test)]
-fn matched_indices(pattern: &Pattern, text: &str, matcher: &mut Matcher) -> Option<Vec<u32>> {
-    let mut scratch = MatchIndicesScratch::default();
-    matched_indices_into(pattern, text, matcher, &mut scratch).map(Vec::from)
+    // Nucleo indexes graphemes. Emacs text properties index characters.
+    // Walk only as far as the last match, without allocating an offset table.
+    if !text.is_ascii() && candidate.len() != text.chars().count() {
+        let mut graphemes = text.graphemes(true);
+        let mut position = 0;
+        let mut offset = 0;
+        for index in &mut indices {
+            while position < *index {
+                offset += graphemes.next()?.chars().count() as u32;
+                position += 1;
+            }
+            *index = offset;
+        }
+    }
+    Some(indices)
 }
 
 #[cfg(test)]
@@ -73,15 +53,62 @@ mod tests {
 
     fn assert_native_match(query: &str, text: &str, expected: Option<Vec<u32>>) {
         let pattern = Pattern::parse(query, CaseMatching::Respect, Normalization::Smart);
-        with_matcher(|matcher| {
-            let score = pattern.score(Utf32Str::new(text, &mut Vec::new()), matcher);
-            assert_eq!(score.is_some(), expected.is_some(), "{query:?} on {text:?}");
-            assert_eq!(
-                matched_indices(&pattern, text, matcher),
-                expected,
-                "{query:?} on {text:?}"
-            );
-        });
+        let matcher = &mut new_matcher();
+        let score = pattern.score(Utf32Str::new(text, &mut Vec::new()), matcher);
+        assert_eq!(score.is_some(), expected.is_some(), "{query:?} on {text:?}");
+        assert_eq!(
+            matched_indices(&pattern, text, matcher),
+            expected,
+            "{query:?} on {text:?}"
+        );
+    }
+
+    #[test]
+    fn unicode_patterns_only_unescape_spaces() {
+        assert_native_match(r"C:\日本", r"C:\日本", Some(vec![0, 1, 2, 3, 4]));
+        assert_native_match(r"日\ 語", "日 語", Some(vec![0, 1, 2]));
+        assert_native_match(r"日\\x", r"日\\x", Some(vec![0, 1, 2, 3]));
+        assert_native_match(r"日\", r"日\", Some(vec![0, 1]));
+        assert_native_match(r"日\x", "日x", None);
+    }
+
+    #[test]
+    fn ascii_grapheme_heads_match_ascii_and_unicode_candidates() {
+        // There is no single precomposed x with an acute accent.
+        for text in ["xb", "xb日"] {
+            assert_native_match("x\u{301}b", text, Some(vec![0, 1]));
+        }
+    }
+
+    #[test]
+    fn composed_and_decomposed_queries_keep_the_same_accents() {
+        for query in ["が", "か\u{3099}"] {
+            assert_native_match(query, "が", Some(vec![0]));
+            assert_native_match(query, "か\u{3099}", Some(vec![0]));
+            assert_native_match(query, "か", None);
+        }
+        for query in ["áb", "a\u{301}b"] {
+            assert_native_match(query, "áb", Some(vec![0, 1]));
+            assert_native_match(query, "a\u{301}b", Some(vec![0, 2]));
+            assert_native_match(query, "ab", None);
+            assert_native_match(query, "ab日", None);
+        }
+    }
+
+    #[test]
+    fn decomposed_accents_preserve_adjacent_matches() {
+        for (text, end) in [("áb", 1), ("a\u{301}b", 2), ("a\u{301}b日", 2)] {
+            assert_native_match("^ab", text, Some(vec![0, end]));
+            assert_native_match("'ab", text, Some(vec![0, end]));
+            assert_native_match("!ab", text, None);
+        }
+    }
+
+    #[test]
+    fn highlight_offsets_count_emacs_characters() {
+        assert_native_match("b", "か\u{3099}b1", Some(vec![2]));
+        assert_native_match("b", "👩‍💻b1", Some(vec![3]));
+        assert_native_match("abc", "a\u{301}b👩‍💻c", Some(vec![0, 2, 6]));
     }
 
     #[test]
@@ -166,22 +193,17 @@ mod tests {
     #[test]
     fn matched_indices_returns_sorted_unique_positions() {
         let pattern = Pattern::parse("foo", CaseMatching::Respect, Normalization::Smart);
-        let indices = with_matcher(|matcher| matched_indices(&pattern, "xfoox", matcher));
+        let indices = matched_indices(&pattern, "xfoox", &mut new_matcher());
 
         assert_eq!(indices, Some(vec![1, 2, 3]));
     }
 
     #[test]
-    fn matched_indices_scratch_clears_between_candidates() {
+    fn consecutive_matches_have_independent_positions() {
         let pattern = Pattern::parse("foo", CaseMatching::Respect, Normalization::Smart);
-        let mut scratch = MatchIndicesScratch::default();
-
-        let first = with_matcher(|matcher| {
-            matched_indices_into(&pattern, "xfoox", matcher, &mut scratch).map(Vec::from)
-        });
-        let second = with_matcher(|matcher| {
-            matched_indices_into(&pattern, "foo", matcher, &mut scratch).map(Vec::from)
-        });
+        let mut matcher = new_matcher();
+        let first = matched_indices(&pattern, "xfoox", &mut matcher);
+        let second = matched_indices(&pattern, "foo", &mut matcher);
 
         assert_eq!(first, Some(vec![1, 2, 3]));
         assert_eq!(second, Some(vec![0, 1, 2]));

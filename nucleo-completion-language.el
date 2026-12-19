@@ -14,16 +14,10 @@
 (require 'nucleo-completion-loader)
 (require 'nucleo-completion-core)
 
-(declare-function nucleo-completion-migemo-regexp
-                  "ext:nucleo-completion-module" (term))
 (declare-function nucleo-completion-migemo-load-dictionary
                   "ext:nucleo-completion-module" (path))
 (declare-function nucleo-completion-migemo-matcher
                   "ext:nucleo-completion-module" (term dictionaries))
-(declare-function nucleo-completion-pinyin-regexp
-                  "ext:nucleo-completion-module" (term))
-(declare-function nucleo-completion-hangul-regexp
-                  "ext:nucleo-completion-module" (term))
 (declare-function nucleo-completion-language-matcher
                   "ext:nucleo-completion-module" (language term))
 (declare-function nucleo-completion-language-match
@@ -98,9 +92,6 @@ initials or romaji letters."
 (defvar nucleo-completion--regexp-function-error-warnings nil
   "Regexp expander functions already reported for signaling errors.")
 
-(defvar nucleo-completion--regexp-cache nil
-  "Cache for regexp expander results during one completion pass.")
-
 (defvar nucleo-completion--migemo-dictionary-cache nil
   "File fingerprints and imported dictionaries from the last Migemo lookup.")
 
@@ -142,11 +133,9 @@ initials or romaji letters."
   "Return the additional dictionaries for the current completion pass."
   (when (and nucleo-completion-migemo-dictionary-files
              (memq 'japanese nucleo-completion-languages)
-             (fboundp 'nucleo-completion-migemo-load-dictionary)
-             (fboundp 'nucleo-completion-migemo-matcher))
-    (nucleo-completion--cached nucleo-completion--regexp-cache
-                              'migemo-dictionaries
-                              #'nucleo-completion--load-migemo-dictionaries)))
+             (nucleo-completion--native-matcher-p))
+    (nucleo-completion--cached 'migemo-dictionaries
+                               #'nucleo-completion--load-migemo-dictionaries)))
 
 (defun nucleo-completion--migemo-matcher (term)
   "Compile a Migemo matcher for TERM."
@@ -155,12 +144,6 @@ initials or romaji letters."
 (defun nucleo-completion--pinyin-matcher (term)
   "Compile a pinyin matcher for TERM."
   (nucleo-completion-language-matcher 'chinese term))
-
-(defun nucleo-completion--pinyin-initials-enabled-p ()
-  "Return non-nil when the loaded module can add pinyin initials."
-  (and nucleo-completion-pinyin-initials
-       (memq 'chinese nucleo-completion-languages)
-       (fboundp 'nucleo-completion-language-match-priority)))
 
 (defun nucleo-completion--pinyin-with-initials-matcher (term)
   "Compile a full pinyin and initials matcher for TERM."
@@ -171,30 +154,18 @@ initials or romaji letters."
   (nucleo-completion-language-matcher 'korean term))
 
 (defun nucleo-completion--regexp-expanders ()
-  "Return configured regexp expanders and available language expanders.
-Older modules may not provide the language functions; do not load a
-module here because the normal completion path handles module loading."
+  "Return custom expanders followed by the selected native matchers."
   (append nucleo-completion-regexp-functions
-          (cl-loop with direct = (and (fboundp 'nucleo-completion-language-matcher)
-                                      (fboundp 'nucleo-completion-language-match))
-                   for (language regexp matcher) in
-                   '((japanese nucleo-completion-migemo-regexp
-                               nucleo-completion--migemo-matcher)
-                     (chinese nucleo-completion-pinyin-regexp
-                              nucleo-completion--pinyin-matcher)
-                     (korean nucleo-completion-hangul-regexp
-                             nucleo-completion--hangul-matcher))
-                   for function = (or (and direct
-                                           (or (not (eq language 'japanese))
-                                               (fboundp 'nucleo-completion-migemo-matcher))
-                                           matcher)
-                                      regexp)
-                   when (and (memq language nucleo-completion-languages)
-                             (fboundp function))
-                   collect (if (and (eq function 'nucleo-completion--pinyin-matcher)
-                                    (nucleo-completion--pinyin-initials-enabled-p))
-                               'nucleo-completion--pinyin-with-initials-matcher
-                             function))))
+          (when (and nucleo-completion-languages (nucleo-completion--native-matcher-p))
+            (delq nil
+                  (list (and (memq 'japanese nucleo-completion-languages)
+                             #'nucleo-completion--migemo-matcher)
+                        (and (memq 'chinese nucleo-completion-languages)
+                             (if nucleo-completion-pinyin-initials
+                                 #'nucleo-completion--pinyin-with-initials-matcher
+                               #'nucleo-completion--pinyin-matcher))
+                        (and (memq 'korean nucleo-completion-languages)
+                             #'nucleo-completion--hangul-matcher))))))
 
 (defun nucleo-completion--regexp-minimum-term-length ()
   "Return a sanitized minimum term length for regexp expanders."
@@ -239,8 +210,7 @@ module here because the normal completion path handles module loading."
   "Return regexp and native language alternatives for TERM."
   (let ((case-fold-search completion-ignore-case))
     (nucleo-completion--cached
-     nucleo-completion--regexp-cache
-     (list term (copy-sequence nucleo-completion-languages)
+     (list 'expansions term (copy-sequence nucleo-completion-languages)
            (nucleo-completion--regexp-expanders)
            (nucleo-completion--regexp-minimum-term-length)
            completion-ignore-case)
@@ -254,7 +224,7 @@ module here because the normal completion path handles module loading."
            ;; Expanding an operator as text can admit a literal "^foo"
            ;; even when Nucleo requires "foo" at the start of the candidate.
            ((and (nucleo-completion--pattern-constraint-p term)
-                 (nucleo-completion--module-ready-p))
+                 (nucleo-completion--native-matcher-p))
             nil)
            ((>= (length term) minimum)
             (nucleo-completion--regexp-expanders))
@@ -311,16 +281,14 @@ module here because the normal completion path handles module loading."
 
 (defun nucleo-completion--order-regexp-only-language-matches (needle candidates)
   "Rank language matches for NEEDLE while keeping equal CANDIDATES in order."
-  (let* ((initials (nucleo-completion--pinyin-initials-enabled-p))
-         (priority-function
-          (cond
-           (initials #'nucleo-completion-language-match-priority)
-           ((fboundp 'nucleo-completion-filename-match-priority)
-            #'nucleo-completion-filename-match-priority)))
+  (let* ((initials (and nucleo-completion-pinyin-initials
+                        (memq 'chinese nucleo-completion-languages)))
+         (priority-function (if initials #'nucleo-completion-language-match-priority
+                              #'nucleo-completion-filename-match-priority))
          (matchers
           (when (and (cdr candidates)
                      nucleo-completion-languages
-                     priority-function)
+                     (nucleo-completion--native-matcher-p))
             (cl-loop for term in (nucleo-completion--terms needle)
                      when (or initials (string-match-p "[.．]" term))
                      append (cl-remove-if-not

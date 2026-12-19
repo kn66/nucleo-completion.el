@@ -14,25 +14,14 @@
 (require 'nucleo-completion-core)
 (require 'nucleo-completion-language)
 
-(defun nucleo-completion--subsequence-regexp (needle)
-  "Return a fuzzy subsequence regexp for NEEDLE."
-  (nucleo-completion--cached
-   nucleo-completion--subsequence-regexp-cache
-   needle
-   (lambda () (nucleo-completion--subsequence-regexp-1 needle))))
-
-(defun nucleo-completion--subsequence-regexp-1 (needle)
-  "Return an uncached fuzzy subsequence regexp for NEEDLE."
-  (mapconcat
-   (lambda (ch)
-     ;; `rx' can emit [^z-a] for anything, which Rust rejects.
-     (rx (* (or (regexp ".") "\n")) (literal (char-to-string ch))))
-   needle
-   ""))
-
 (defun nucleo-completion--term-fuzzy-regexp (term)
-  "Return the fuzzy subsequence regexp for TERM."
-  (concat "\\`" (nucleo-completion--subsequence-regexp term)))
+  "Return a fuzzy subsequence regexp for the native scan of TERM."
+  (concat "\\`"
+          (mapconcat
+           (lambda (ch)
+             ;; `rx' can emit [^z-a] for anything, which Rust rejects.
+             (rx (* (or (regexp ".") "\n")) (literal (char-to-string ch))))
+           term "")))
 
 (defun nucleo-completion--subsequence-p (term candidate)
   "Return non-nil if TERM occurs in order in CANDIDATE.
@@ -134,23 +123,14 @@ scan accepts a fuzzy regexp by default."
 
 (defun nucleo-completion--regexp-match-p (regexp-groups candidate)
   "Return non-nil if CANDIDATE matches REGEXP-GROUPS."
-  (let ((groups regexp-groups)
-        (matched t))
-    (while (and matched groups)
-      (let ((regexps (car groups))
-            group-matched)
-        (while (and (not group-matched) regexps)
-          (let ((matcher (car regexps)))
-            (when (cond
-                   ((eq (car-safe matcher) 'subsequence)
-                    (nucleo-completion--subsequence-p (cdr matcher) candidate))
-                   ((stringp matcher) (string-match-p matcher candidate))
-                   (t (nucleo-completion--language-match matcher candidate 0)))
-              (setq group-matched t)))
-          (setq regexps (cdr regexps)))
-        (setq matched group-matched
-              groups (cdr groups))))
-    matched))
+  (cl-loop for alternatives in regexp-groups
+           always (cl-loop for matcher in alternatives
+                           thereis
+                           (cond
+                            ((eq (car-safe matcher) 'subsequence)
+                             (nucleo-completion--subsequence-p (cdr matcher) candidate))
+                            ((stringp matcher) (string-match-p matcher candidate))
+                            (t (nucleo-completion--language-match matcher candidate 0))))))
 
 (defun nucleo-completion--regexp-filter (needle candidates)
   "Filter CANDIDATES against NEEDLE with fuzzy and configured regexp matchers."
@@ -161,31 +141,22 @@ scan accepts a fuzzy regexp by default."
                    regexp-groups candidate)
              collect candidate)))
 
-(defun nucleo-completion--at-least-as-many-candidates-p
-    (candidates reference)
-  "Return non-nil when CANDIDATES has at least as many items as REFERENCE."
-  (let ((candidates candidates)
-        (reference reference))
-    (while (and candidates reference)
-      (setq candidates (cdr candidates)
-            reference (cdr reference)))
-    (null reference)))
-
 (defun nucleo-completion--regexp-only-candidates
     (needle scorable module-candidates)
-  "Return SCORABLE candidates not in MODULE-CANDIDATES that match NEEDLE regexps."
-  (unless (nucleo-completion--at-least-as-many-candidates-p
-           module-candidates scorable)
-    (let ((seen (and module-candidates (make-hash-table :test #'equal)))
+  "Rank SCORABLE matches for NEEDLE expansions absent from MODULE-CANDIDATES."
+  (when (< (length module-candidates) (length scorable))
+    (let ((seen (make-hash-table :test #'equal))
           (case-fold-search completion-ignore-case)
           (groups (nucleo-completion--regexp-only-regexp-groups
                    needle (lambda (term) (cons 'subsequence term)))))
       (dolist (candidate module-candidates)
         (puthash candidate t seen))
-      (cl-loop for candidate in scorable
-               unless (and seen (gethash candidate seen))
-               when (nucleo-completion--regexp-match-p groups candidate)
-               collect candidate))))
+      (nucleo-completion--order-regexp-only-language-matches
+       needle
+       (cl-loop for candidate in scorable
+                unless (gethash candidate seen)
+                when (nucleo-completion--regexp-match-p groups candidate)
+                collect candidate)))))
 
 (provide 'nucleo-completion-match)
 ;;; nucleo-completion-match.el ends here
