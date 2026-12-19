@@ -246,7 +246,7 @@ initials or romaji letters."
                       (list value))
                      ((nucleo-completion--valid-regexp-p value)
                       (list value))
-                     ((listp value)
+                     ((proper-list-p value)
                       (cl-remove-if-not
                        #'nucleo-completion--valid-regexp-p value))))))
 

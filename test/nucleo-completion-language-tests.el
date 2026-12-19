@@ -936,6 +936,15 @@
                      "jp lang" '("日本語" "日本史" "英語" "jp-lang")))
                    '("日本語" "jp-lang")))))
 
+(ert-deftest nucleo-completion-regexp-function-improper-list-test ()
+  (let ((nucleo-completion-regexp-functions
+         (list (lambda (_term) '("英語" . "中国語"))
+               (lambda (_term) "日本語"))))
+    (should (equal (nucleo-completion-tests--plain
+                    (nucleo-completion-all-completions
+                     "jp" '("英語" "中国語" "日本語")))
+                   '("日本語")))))
+
 (ert-deftest nucleo-completion-regexp-function-empty-regexp-test ()
   (let ((nucleo-completion-regexp-functions
          (list (lambda (_term) ""))))
