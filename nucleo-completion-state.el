@@ -78,8 +78,9 @@ identity checks, and only insertion needs a copy of the table."
   "Save TABLE, PRED and filtering settings including REGEXP-LIST."
   (nucleo-completion--make-context
    :table table :predicate pred
-   ;; A predicate can admit new rows without a table edit.
-   :insertion-snapshot (unless pred (nucleo-completion--insertion-snapshot table))
+   ;; Predicates and custom expanders can admit new matches without a table edit.
+   :insertion-snapshot (unless (or pred nucleo-completion-regexp-functions)
+                         (nucleo-completion--insertion-snapshot table))
    :settings (nucleo-completion--filter-settings regexp-list)))
 
 (defun nucleo-completion--completion-context-matches-p

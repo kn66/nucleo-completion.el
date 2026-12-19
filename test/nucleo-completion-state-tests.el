@@ -375,6 +375,20 @@
                     "fo" table nil nil)
                    '("foo" . 3)))))
 
+(ert-deftest nucleo-completion-try-interrupt-dynamic-expander-test ()
+  "An unchanged expander can admit new matches for the same query."
+  (let* ((table '("jp-lang" "日本"))
+         (expansion nil)
+         (nucleo-completion-languages nil)
+         (nucleo-completion-regexp-functions (list (lambda (_) expansion))))
+    (should (equal (nucleo-completion-all-completions "jp" table) '("jp-lang")))
+    (setq expansion "日本")
+    (let ((unread-command-events (list ?x)))
+      (should (equal (nucleo-completion-all-completions "jp" table) '("jp-lang")))
+      (should-not (nucleo-completion-try-completion "jp" table nil 2)))
+    (should (equal (nucleo-completion-try-completion "jp" table nil 2)
+                   '("jp" . 2)))))
+
 (ert-deftest nucleo-completion-try-interrupt-dynamic-table-test ()
   "Pending input may reuse display rows but must not insert a stale result."
   (let* ((items '("foobar"))

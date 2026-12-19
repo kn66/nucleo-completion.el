@@ -29,13 +29,15 @@
                      (table (if same-table cached-table other-table))
                      (predicate (unless same-predicate #'identity))
                      (completion-regexp-list (unless same-regexp '(".*")))
+                     (inserting (eq (car entry) 'nucleo-completion-try-completion))
                      (eligible (and snapshot same-prefix same-table same-predicate
                                     same-regexp
+                                    (not (and inserting expanders))
                                     (or (eq (car edit) 'same)
                                         (and (eq (car edit) 'extend)
                                              (not expanders)))))
                      (expected (when eligible
-                                 (if (eq (car entry) 'nucleo-completion-try-completion)
+                                 (if inserting
                                      '("foobar" . 6)
                                    '("foobar"))))
                      actual)
