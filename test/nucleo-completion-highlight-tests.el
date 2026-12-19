@@ -289,17 +289,20 @@
                          (should (memq 'nucleo-completion-low-score-face
                                        faces)))))))))))
 
-(ert-deftest nucleo-completion-eager-highlight-limit-zero-test ()
-  (let ((nucleo-completion-max-highlighted-completions 0)
-        (completion-lazy-hilit nil))
+(ert-deftest nucleo-completion-eager-highlight-limit-test ()
+  (let ((completion-lazy-hilit nil))
     (nucleo-completion-tests--with-mock-candidates
         '(("foo" 100 (0 1)) ("fob" 50 (0 1)))
-      (let ((all (nucleo-completion-all-completions
-                  "fo" '("foo" "fob" "bar"))))
-        (should (equal (nucleo-completion-tests--plain all) '("foo" "fob")))
-        (dolist (candidate all)
-          (should-not (text-property-not-all
-                       0 (length candidate) 'face nil candidate)))))))
+      (dolist (nucleo-completion-max-highlighted-completions '(0 1 2 3))
+        (let ((all (nucleo-completion-all-completions
+                    "fo" '("foo" "fob" "bar"))))
+          (should (equal (nucleo-completion-tests--plain all) '("foo" "fob")))
+          (should (equal (cl-loop for candidate in all
+                                  when (text-property-not-all
+                                        0 (length candidate) 'face nil candidate)
+                                  collect candidate)
+                         (take nucleo-completion-max-highlighted-completions
+                               '("foo" "fob")))))))))
 
 (ert-deftest nucleo-completion-lazy-highlight-keeps-candidate-properties-test ()
   (let ((completion-ignore-case nil)

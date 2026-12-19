@@ -75,7 +75,7 @@ fuzzy regexp here would let Emacs backtrack before the linear scan."
                (if (and (string-empty-p prefix) (not pred)
                         (not completion-regexp-list)
                         (stringp (car-safe table)) (proper-list-p table)
-                        (cl-every #'stringp table))
+                        (list-of-strings-p table))
                    (cons table nil)
                  (nucleo-completion--split-base-size
                   (all-completions prefix table pred)))))

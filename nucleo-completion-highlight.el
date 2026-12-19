@@ -280,11 +280,10 @@ previous query when reusing interrupted results."
    needle (and (or lazy-hilit-p (> highlight-limit 0)) top-info)
    max-score ignore-scores)
   (unless lazy-hilit-p
-    (let ((cell all))
-      (while (and cell (> highlight-limit 0))
-        (setcar cell (funcall completion-lazy-hilit-fn (copy-sequence (car cell))))
-        (setq cell (cdr cell)
-              highlight-limit (1- highlight-limit)))))
+    (cl-loop for cell on all
+             repeat highlight-limit
+             do (setcar cell (funcall completion-lazy-hilit-fn
+                                      (copy-sequence (car cell))))))
   all)
 
 (defun nucleo-completion--clear-lazy-highlight ()
