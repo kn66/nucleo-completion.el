@@ -414,6 +414,63 @@
     (should (equal (nucleo-completion-try-completion "fo" table nil 2)
                    '("forest" . 6)))))
 
+(ert-deftest nucleo-completion-try-interrupt-syntax-table-test ()
+  "The same regexp can select a different candidate after a syntax edit."
+  (with-temp-buffer
+    (set-syntax-table (copy-syntax-table))
+    (let ((table '("foo_" "foo-"))
+          (completion-regexp-list '("\\w\\'")))
+      (modify-syntax-entry ?_ "w")
+      (modify-syntax-entry ?- ".")
+      (should (equal (nucleo-completion-all-completions "fo" table) '("foo_")))
+      (modify-syntax-entry ?_ ".")
+      (modify-syntax-entry ?- "w")
+      (let ((unread-command-events (list ?x)))
+        (should (equal (nucleo-completion-all-completions "fo" table) '("foo_")))
+        (should-not (nucleo-completion-try-completion "fo" table nil 2)))
+      (should (equal (nucleo-completion-try-completion "fo" table nil 2)
+                     '("foo-" . 4))))))
+
+(ert-deftest nucleo-completion-try-interrupt-case-table-test ()
+  "A new case pair can make a previously unique Lisp match ambiguous."
+  (with-temp-buffer
+    (let ((table '("query" "☃uick"))
+          (completion-ignore-case t)
+          (case-table (copy-case-table (standard-case-table))))
+      (cl-letf (((symbol-function 'nucleo-completion--module-ready-p) #'ignore))
+        (should (equal (nucleo-completion-all-completions "qu" table) '("query")))
+        (set-case-syntax-pair ?☃ ?q case-table)
+        (set-case-table case-table)
+        (let ((unread-command-events (list ?x)))
+          (should (equal (nucleo-completion-all-completions "qu" table) '("query")))
+          (should-not (nucleo-completion-try-completion "qu" table nil 2)))
+        (should (equal (nucleo-completion-try-completion "qu" table nil 2)
+                       '("qu" . 2)))))))
+
+(ert-deftest nucleo-completion-try-interrupt-native-case-table-test ()
+  "Mixed language searches use Emacs case pairs even with native scoring."
+  (skip-unless (nucleo-completion--module-ready-p))
+  (with-temp-buffer
+    (let ((completion-ignore-case t)
+          (table '("日本q" "日本☃"))
+          (case-table (copy-case-table (standard-case-table)))
+          (nucleo-completion-languages '(japanese)))
+      (should (equal (nucleo-completion-all-completions "nihon q" table)
+                     '("日本q")))
+      (set-case-syntax-pair ?☃ ?q case-table)
+      (set-case-table case-table)
+      (let ((unread-command-events (list ?x)))
+        (should-not (nucleo-completion-try-completion "nihon q" table nil 7)))
+      (should (equal (nucleo-completion-try-completion "nihon q" table nil 7)
+                     '("nihon q" . 7))))
+    (let ((completion-ignore-case t)
+          (nucleo-completion-languages nil)
+          (table '("FOO" "bar")))
+      (should (equal (nucleo-completion-all-completions "fo" table) '("FOO")))
+      (let ((unread-command-events (list ?x)))
+        (should (equal (nucleo-completion-try-completion "fo" table nil 2)
+                       '("FOO" . 3)))))))
+
 (ert-deftest nucleo-completion-interrupt-mutated-regexp-test ()
   "Editing a regexp in place invalidates both display and insertion."
   (let* ((table '("foobar" "forest"))

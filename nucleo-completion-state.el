@@ -55,15 +55,15 @@ reuse their ranked candidates for display."
                                     (not (nucleo-completion--string-properties-p item))))))
     (mapcar #'substring-no-properties table)))
 
-(defun nucleo-completion--filter-settings (regexp-list)
-  "Snapshot REGEXP-LIST and settings affecting matches or their order.
+(defun nucleo-completion--filter-settings (regexp-list native-p)
+  "Snapshot REGEXP-LIST, NATIVE-P and settings affecting matches or order.
 Compare these values together.  Only the source and predicate need
 identity checks, and only insertion needs a copy of the table."
   (list (if (listp regexp-list)
             (mapcar #'copy-sequence regexp-list)
           regexp-list)
         completion-ignore-case
-        (nucleo-completion--native-matcher-p)
+        native-p
         (copy-sequence nucleo-completion-languages)
         ;; Includes a fresh copy of the configured regexp functions.
         (nucleo-completion--regexp-expanders)
@@ -76,12 +76,18 @@ identity checks, and only insertion needs a copy of the table."
 
 (defun nucleo-completion--completion-context (table pred regexp-list)
   "Save TABLE, PRED and filtering settings including REGEXP-LIST."
-  (nucleo-completion--make-context
-   :table table :predicate pred
-   ;; Predicates and custom expanders can admit new matches without a table edit.
-   :insertion-snapshot (unless (or pred nucleo-completion-regexp-functions)
-                         (nucleo-completion--insertion-snapshot table))
-   :settings (nucleo-completion--filter-settings regexp-list)))
+  (let ((native-p (nucleo-completion--native-matcher-p)))
+    (nucleo-completion--make-context
+     :table table :predicate pred
+     ;; Even with unchanged candidates and settings, external regexps
+     ;; can depend on the buffer's mutable syntax table.  Lisp and mixed
+     ;; language matching can also depend on its case table.
+     :insertion-snapshot
+     (unless (or pred regexp-list nucleo-completion-regexp-functions
+                 (and completion-ignore-case
+                      (or (not native-p) nucleo-completion-languages)))
+       (nucleo-completion--insertion-snapshot table))
+     :settings (nucleo-completion--filter-settings regexp-list native-p))))
 
 (defun nucleo-completion--completion-context-matches-p
     (context table pred regexp-list)
@@ -93,7 +99,8 @@ candidates from a different completion source."
        (eq (nucleo-completion--context-table context) table)
        (eq (nucleo-completion--context-predicate context) pred)
        (equal (nucleo-completion--context-settings context)
-              (nucleo-completion--filter-settings regexp-list))))
+              (nucleo-completion--filter-settings
+               regexp-list (nucleo-completion--native-matcher-p)))))
 
 (defun nucleo-completion--record-current-result
     (prefix needle all context &optional base-size top-info)
