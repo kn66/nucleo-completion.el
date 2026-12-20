@@ -708,22 +708,51 @@
                     "$NUCLEOTEST/config" #'read-file-name-internal nil 11)
                    '("$NUCLEOTESTDIR/config" . 14)))))
 
-(ert-deftest nucleo-completion-exact-ignored-directory-test ()
-  "TAB on .git/config must not substitute a sibling .github directory."
+(ert-deftest nucleo-completion-relative-directory-field-test ()
+  "A fuzzy match for dots must not replace the current or parent directory."
+  (let ((directory (make-temp-file "nucleo-relative-" t))
+        (completion-styles '(nucleo))
+        (completion-category-defaults nil)
+        (completion-category-overrides nil)
+        (completion-ignore-case nil)
+        (minibuffer-completing-file-name t))
+    (unwind-protect
+        (let ((default-directory (file-name-as-directory directory)))
+          (make-directory "v1.2.3")
+          (dolist (native (if (nucleo-completion--module-ready-p) '(t nil) '(nil)))
+            (cl-letf (((symbol-function 'nucleo-completion--module-ready-p)
+                       (lambda () native)))
+              (should (equal (completion-try-completion
+                              "./file" #'read-file-name-internal nil 1)
+                             '("./file" . 2)))
+              (should (equal (completion-try-completion
+                              "../file" #'read-file-name-internal nil 2)
+                             '("../file" . 3))))))
+      (delete-directory directory t))))
+
+(ert-deftest nucleo-completion-exact-directory-field-test ()
+  "TAB advances past an exact directory even with a longer sibling."
   (let ((directory (make-temp-file "nucleo-exact-dir-" t))
         (completion-styles '(nucleo))
         (completion-category-defaults nil)
         (completion-category-overrides nil)
         (completion-ignored-extensions '(".git/"))
+        (completion-ignore-case nil)
         (minibuffer-completing-file-name t))
     (unwind-protect
         (let ((default-directory (file-name-as-directory directory)))
+          (make-directory "src")
+          (make-directory "src-old")
           (make-directory ".git")
           (make-directory ".github")
           (with-temp-file ".git/config")
           (dolist (native (if (nucleo-completion--module-ready-p) '(t nil) '(nil)))
             (cl-letf (((symbol-function 'nucleo-completion--module-ready-p)
                        (lambda () native)))
+              (dolist (pos '(3 1))
+                (should (equal (completion-try-completion
+                                "src/file" #'read-file-name-internal nil pos)
+                               '("src/file" . 4))))
               (dolist (pos '(4 2))
                 (should (equal (completion-try-completion
                                 ".git/config" #'read-file-name-internal nil pos)

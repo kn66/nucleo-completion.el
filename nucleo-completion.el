@@ -171,6 +171,13 @@ semantics."
             result)
       result)))
 
+(defun nucleo-completion--intermediate-directory-p (prefix suffix table)
+  "Whether the field between PREFIX and SUFFIX must name a directory.
+A field after `$' completes an environment variable even before a slash."
+  (and (string-prefix-p "/" suffix)
+       (nucleo-completion--file-completion-p table)
+       (not (string-suffix-p "$" prefix))))
+
 (defun nucleo-completion--field-state (string table pred point)
   "Return completion field data for STRING at POINT.
 TABLE and PRED identify the completion table and predicate.
@@ -185,11 +192,8 @@ restricts intermediate path components to directories."
          (prefix (substring beforepoint 0 (car bounds)))
          (end (+ point (cdr bounds)))
          (suffix (substring string end))
-         ;; Restrict the table before Flex or Nucleo applies ignored
-         ;; extensions.  A field after "$" completes environment variables.
-         (directories (and (string-prefix-p "/" suffix)
-                           (nucleo-completion--file-completion-p table)
-                           (not (string-suffix-p "$" prefix)))))
+         ;; Restrict the table before Flex or Nucleo applies ignored extensions.
+         (directories (nucleo-completion--intermediate-directory-p prefix suffix table)))
     (list point prefix suffix (substring string (car bounds) end)
           (cond
            ((not directories) pred)
@@ -276,12 +280,15 @@ in undisplayed buffers.  A complete emoji may be shared by every row."
           (setq start next))))
     (if (= end (length common)) common (substring common 0 end))))
 
-(defun nucleo-completion--check-file-spelling-p (pattern table)
+(defun nucleo-completion--check-file-spelling-p (pattern table prefix suffix)
   "Whether PATTERN needs the original file candidates from TABLE.
+Between PREFIX and a following slash in SUFFIX, an exact directory
+lets TAB advance even when a longer sibling also matches.
 Flex drops ignored names before checking exactness.  A directory can
 match an ignored extension even before its slash has been typed."
   (and (nucleo-completion--file-completion-p table)
        (or completion-ignore-case
+           (nucleo-completion--intermediate-directory-p prefix suffix table)
            (let ((directory (concat pattern "/")))
              (cl-some (lambda (extension)
                         (string-suffix-p extension
@@ -328,7 +335,7 @@ When multiple candidates exist but their common prefix does not
 extend PATTERN, return STRING unchanged at POINT to indicate that
 matches exist."
   (let* ((exact (and (cdr candidates)
-                     (nucleo-completion--check-file-spelling-p pattern table)
+                     (nucleo-completion--check-file-spelling-p pattern table prefix suffix)
                      (nucleo-completion--exact-file-spelling pattern candidates)))
          ;; Ignore extensions only for insertion, and never discard an
          ;; exact field in favor of a longer name.
@@ -429,7 +436,7 @@ TABLE, PRED, and POINT follow `completion-try-completion' semantics."
               ;; Flex treats separators literally and can insert a space
               ;; even when the next query would reject it.
               (unless (or module-p expanded (bound-and-true-p completion-flex-nospace)
-                          (nucleo-completion--check-file-spelling-p pattern table)
+                          (nucleo-completion--check-file-spelling-p pattern table prefix suffix)
                           (string-match-p "[[:space:]]" pattern))
                 ;; Long terms can exceed Emacs's regexp size limit.
                 (ignore-error invalid-regexp
