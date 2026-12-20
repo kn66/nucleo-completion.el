@@ -652,6 +652,27 @@
             (should (equal (completion-try-completion "sRc/file" #'table nil pos)
                            '("sRc/file" . 4)))))))))
 
+(ert-deftest nucleo-completion-ambiguous-directory-prefix-test ()
+  "A longer sibling must not let repeated TAB choose between Src and src."
+  (let ((completion-styles '(nucleo))
+        (completion-ignore-case t)
+        (minibuffer-completing-file-name t)
+        (names '("Src/" "src/" "src-old/")))
+    (dolist (candidates (list names (reverse names)))
+      (cl-labels ((table (string pred action)
+                    (if (eq (car-safe action) 'boundaries)
+                        (cons 'boundaries (cons 0 (string-search "/" (cdr action))))
+                      (complete-with-action action candidates string pred))))
+        (dolist (native (if (nucleo-completion--module-ready-p) '(t nil) '(nil)))
+          (cl-letf (((symbol-function 'nucleo-completion--module-ready-p)
+                     (lambda () native)))
+            (dolist (input '("s/file" "sr/file"))
+              (let* ((pos (string-search "/" input))
+                     (first (completion-try-completion input #'table nil pos)))
+                (should (equal first (cons input pos)))
+                (should (equal (completion-try-completion (car first) #'table nil (cdr first))
+                               first))))))))))
+
 (ert-deftest nucleo-completion-directory-only-field-test ()
   "Only directory names can complete a path component before a slash."
   (let ((directory (make-temp-file "nucleo-path-" t))
@@ -809,6 +830,25 @@
                               ".gi" #'read-file-name-internal nil 3)
                              '(".gitignore" . 10))))))
       (delete-directory directory t))))
+
+(ert-deftest nucleo-completion-ambiguous-file-prefix-test ()
+  "Partial file names may extend only to a consistently spelled prefix."
+  (let ((completion-styles '(nucleo))
+        (completion-ignore-case t)
+        (minibuffer-completing-file-name t)
+        (names '("README.md" "readme.md")))
+    (dolist (native (if (nucleo-completion--module-ready-p) '(t nil) '(nil)))
+      (cl-letf (((symbol-function 'nucleo-completion--module-ready-p)
+                 (lambda () native)))
+        (dolist (table (list names (reverse names)))
+          (dolist (input '("r" "re" "readme"))
+            (let ((first (completion-try-completion input table nil (length input))))
+              (should (equal first (cons input (length input))))
+              (should (equal (completion-try-completion (car first) table nil (cdr first))
+                             first)))))
+        (should (equal (completion-try-completion
+                        "re" '("README.md" "README.txt") nil 2)
+                       '("README." . 7)))))))
 
 (ert-deftest nucleo-completion-file-case-only-prefix-test ()
   "Correct case without extending a file name or replacing an exact spelling."

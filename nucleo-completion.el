@@ -371,24 +371,24 @@ matches exist."
                                 (nucleo-completion--native-matcher-p))
                            (standard-case-table)
                          (current-case-table))
-        (let* ((raw (try-completion "" plain-candidates))
+        (let* ((fold-file-case (and completion-ignore-case
+                                    (nucleo-completion--file-completion-p table)))
+               (raw (try-completion "" plain-candidates))
                (trim (and (stringp raw)
                           (nucleo-completion--possible-emoji-prefix-p raw (length raw))))
                (common (if trim
                            (nucleo-completion--whole-emoji-prefix raw plain-candidates)
                          raw)))
           (if (and (stringp common)
-                   ;; Distinct directory names can share the slash only
-                   ;; under case folding.  Do not pick the first spelling.
-                   (not (and completion-ignore-case
-                             (nucleo-completion--directory-completion-p common table)))
                    (or (> (length common) (length pattern))
-                       (and completion-ignore-case
-                            (nucleo-completion--file-completion-p table)
+                       (and fold-file-case
                             (not (string= common pattern))
-                            (string-equal-ignore-case common pattern)
-                            (cl-every (lambda (name) (string-prefix-p common name))
-                                      plain-candidates)))
+                            (string-equal-ignore-case common pattern)))
+                   ;; Case folding can borrow the first candidate's spelling.
+                   ;; A second TAB would then treat it as a literal match.
+                   (or (not fold-file-case)
+                       (cl-every (lambda (name) (string-prefix-p common name))
+                                 plain-candidates))
                    (nucleo-completion--common-prefix-matches-p
                     common pattern plain-candidates module-p))
               (let ((result (nucleo-completion--insert-field prefix common suffix table)))
