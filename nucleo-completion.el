@@ -110,11 +110,14 @@ is the integer marker from CANDIDATES' last cdr, or nil."
         (nconc all base-size)
       all)))
 
+(defun nucleo-completion--file-completion-p (table)
+  "Recognize file completion even when TABLE is called outside a minibuffer."
+  (or minibuffer-completing-file-name
+      (memq table '(read-file-name-internal completion-file-name-table))))
+
 (defun nucleo-completion--directory-completion-p (text table)
-  "Return non-nil when TEXT ends a directory field in file completion.
-The file table can also be called directly outside a minibuffer."
-  (and (or minibuffer-completing-file-name (eq table #'read-file-name-internal))
-       (string-suffix-p "/" text)))
+  "Return non-nil when TEXT ends a directory field in file completion."
+  (and (nucleo-completion--file-completion-p table) (directory-name-p text)))
 
 (defun nucleo-completion--native-try-result
     (string point table pred &optional allow-point-only)
@@ -171,17 +174,32 @@ semantics."
 (defun nucleo-completion--field-state (string table pred point)
   "Return completion field data for STRING at POINT.
 TABLE and PRED identify the completion table and predicate.
-The result is (POINT PREFIX EXTERNAL-SUFFIX PATTERN).  PATTERN is
+The result is (POINT PREFIX EXTERNAL-SUFFIX PATTERN PREDICATE).  PATTERN is
 the entire field between PREFIX and EXTERNAL-SUFFIX.  The end
-offset from `completion-boundaries' is relative to POINT."
+offset from `completion-boundaries' is relative to POINT.  PREDICATE
+restricts intermediate path components to directories."
   (let* ((point (or point (length string)))
          (beforepoint (substring string 0 point))
          (afterpoint (substring string point))
          (bounds (completion-boundaries beforepoint table pred afterpoint))
          (prefix (substring beforepoint 0 (car bounds)))
-         (end (+ point (cdr bounds))))
-    (list point prefix (substring string end)
-          (substring string (car bounds) end))))
+         (end (+ point (cdr bounds)))
+         (suffix (substring string end))
+         ;; Restrict the table before Flex or Nucleo applies ignored
+         ;; extensions.  A field after "$" completes environment variables.
+         (directories (and (string-prefix-p "/" suffix)
+                           (nucleo-completion--file-completion-p table)
+                           (not (string-suffix-p "$" prefix)))))
+    (list point prefix suffix (substring string (car bounds) end)
+          (cond
+           ((not directories) pred)
+           ;; Emacs treats `file-exists-p' like nil when listing files.
+           ((or (null pred)
+                (and (eq pred #'file-exists-p)
+                     (memq table '(read-file-name-internal completion-file-name-table))))
+            #'directory-name-p)
+           (t (lambda (candidate)
+                (and (directory-name-p candidate) (funcall pred candidate))))))))
 
 (defun nucleo-completion--plain-unique-candidates (candidates)
   "Return distinct insertion strings without modifying ranked CANDIDATES."
@@ -342,7 +360,7 @@ Return (BASE-SIZE CANDIDATES TOP-INFO FULL-SCORES)."
 (defun nucleo-completion--try-completion-1 (string table pred point)
   "Implement `nucleo-completion-try-completion' for STRING.
 TABLE, PRED, and POINT follow `completion-try-completion' semantics."
-  (pcase-let ((`(,point ,prefix ,suffix ,pattern)
+  (pcase-let ((`(,point ,prefix ,suffix ,pattern ,pred)
                (nucleo-completion--field-state string table pred point)))
     (cond
      ((nucleo-completion--flex-nospace-p pattern)
@@ -388,7 +406,7 @@ TABLE, PRED, and POINT follow `completion-try-completion' semantics."
   "Try completing STRING in TABLE with PRED at POINT after interruption."
   (when-let* ((result nucleo-completion--saved-result)
               ((nucleo-completion--insertion-snapshot-matches-p result table)))
-    (pcase-let ((`(,point ,prefix ,suffix ,pattern)
+    (pcase-let ((`(,point ,prefix ,suffix ,pattern ,pred)
                  (nucleo-completion--field-state string table pred point)))
       (let ((nucleo-completion--pass-cache (nucleo-completion--make-pass-cache pattern)))
         (when-let* ((candidates (nucleo-completion--interrupted-candidates
@@ -400,7 +418,7 @@ TABLE, PRED, and POINT follow `completion-try-completion' semantics."
     (string table pred point)
   "List completions of STRING in TABLE with PRED at POINT after interruption."
   (when-let* ((result nucleo-completion--saved-result))
-    (pcase-let ((`(,_point ,prefix ,_suffix ,pattern)
+    (pcase-let ((`(,_point ,prefix ,_suffix ,pattern ,pred)
                  (nucleo-completion--field-state string table pred point)))
       (let ((nucleo-completion--pass-cache (nucleo-completion--make-pass-cache pattern)))
         (when-let* ((candidates (nucleo-completion--interrupted-candidates
@@ -468,7 +486,7 @@ PREFIX, TABLE, and PRED describe the active completion field."
 (defun nucleo-completion--all-completions-1 (string table &optional pred point)
   "Get Nucleo completions of STRING in TABLE.
 See `completion-all-completions' for the semantics of PRED and POINT."
-  (pcase-let ((`(,_point ,prefix ,_suffix ,pattern)
+  (pcase-let ((`(,_point ,prefix ,_suffix ,pattern ,pred)
                (nucleo-completion--field-state string table pred point)))
     (cond
      ((nucleo-completion--flex-nospace-p pattern)

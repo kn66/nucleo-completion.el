@@ -602,6 +602,62 @@
                   (should (equal (funcall complete "foobar/ba" 9) '("foobar/baz.txt" . 14))))))))
       (delete-directory directory t))))
 
+(ert-deftest nucleo-completion-directory-only-field-test ()
+  "Only directory names can complete a path component before a slash."
+  (let ((directory (make-temp-file "nucleo-path-" t))
+        (completion-styles '(nucleo))
+        (completion-category-defaults nil)
+        (completion-category-overrides nil)
+        (completion-ignored-extensions '(".git/"))
+        (minibuffer-completing-file-name t)
+        (nucleo-completion-languages nil))
+    (unwind-protect
+        (let ((default-directory (file-name-as-directory directory)))
+          (dolist (name '(".git" "project" "src-one" "src-two"))
+            (make-directory name))
+          (dolist (name '(".git/config" ".gitignore" "project/readme.md"
+                          "proposal.txt" "sample.txt"))
+            (with-temp-file name))
+          (cl-flet ((rows (input pos)
+                      (completion-all-completions input #'read-file-name-internal nil pos))
+                    (complete (input pos)
+                      (completion-try-completion input #'read-file-name-internal nil pos)))
+            (dolist (native (if (nucleo-completion--module-ready-p) '(t nil) '(nil)))
+              (cl-letf (((symbol-function 'nucleo-completion--module-ready-p)
+                         (lambda () native)))
+                (ert-info ((format "Native %S" native))
+                  (should (equal (complete ".gi/config" 3) '(".git/config" . 5)))
+                  (should (equal (complete ".git/config" 4) '(".git/config" . 5)))
+                  (should (equal (rows ".gi/config" 3) '(".git/")))
+                  (should (equal (rows "pro/readme.md" 3) '("project/")))
+                  (should (equal (complete "pro/readme.md" 3) '("project/readme.md" . 8)))
+                  (should-not (rows "ptxt/readme.md" 4))
+                  (should-not (complete "ptxt/readme.md" 4))
+                  (should (equal (sort (rows "s/file" 1) #'string<)
+                                 '("src-one/" "src-two/")))
+                  (should (equal (complete "s/file" 1) '("src-/file" . 4)))
+                  (should (equal (completion-try-completion
+                                  "s/file" #'read-file-name-internal
+                                  (lambda (name) (not (equal name "src-two/"))) 1)
+                                 '("src-one/file" . 8)))
+                  (should (equal (complete ".gi" 3) '(".gitignore" . 10)))
+                  (should (member "proposal.txt" (rows "pro" 3)))
+                  ;; Pending input can reuse the preceding unfiltered list.
+                  (let ((unread-command-events (list ?x)))
+                    (should-not (member "proposal.txt" (rows "pro/readme.md" 3)))))))))
+      (delete-directory directory t))))
+
+(ert-deftest nucleo-completion-file-variable-before-slash-test ()
+  "A variable before a slash is completed by name, without a directory marker."
+  (let ((completion-styles '(nucleo))
+        (completion-category-defaults nil)
+        (completion-category-overrides nil)
+        (minibuffer-completing-file-name t)
+        (process-environment (cons "NUCLEOTESTDIR=/tmp" process-environment)))
+    (should (equal (completion-try-completion
+                    "$NUCLEOTEST/config" #'read-file-name-internal nil 11)
+                   '("$NUCLEOTESTDIR/config" . 14)))))
+
 (ert-deftest nucleo-completion-file-ignored-extensions-test ()
   (let ((completion-styles '(nucleo))
         (completion-category-defaults nil)
