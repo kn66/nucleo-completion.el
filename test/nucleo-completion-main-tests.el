@@ -690,7 +690,9 @@
                           "proposal.txt" "sample.txt"))
             (with-temp-file name))
           (cl-flet ((rows (input pos)
-                      (completion-all-completions input #'read-file-name-internal nil pos))
+                      ;; Some Emacs versions append a base size even when it is zero.
+                      (nucleo-completion--copy-without-base-size
+                       (completion-all-completions input #'read-file-name-internal nil pos)))
                     (complete (input pos)
                       (completion-try-completion input #'read-file-name-internal nil pos)))
             (dolist (native (if (nucleo-completion--module-ready-p) '(t nil) '(nil)))
@@ -960,9 +962,10 @@
                               "foo.elc" #'read-file-name-internal
                               (lambda (name) (string-suffix-p ".old" name)) 7)
                              '("foo.elc.old" . 11)))
-              (should (equal (sort (completion-all-completions
-                                    "foo.elc" #'read-file-name-internal nil 7) #'string<)
-                             '("foo.elc" "foo.elc.old"))))))
+              (let ((rows (completion-all-completions
+                           "foo.elc" #'read-file-name-internal nil 7)))
+                (should (equal (sort (nucleo-completion--copy-without-base-size rows) #'string<)
+                               '("foo.elc" "foo.elc.old")))))))
       (delete-directory directory t))))
 
 (ert-deftest nucleo-completion-file-ignored-extensions-test ()
