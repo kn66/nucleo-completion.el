@@ -291,16 +291,30 @@ match an ignored extension even before its slash has been typed."
 
 (defun nucleo-completion--exact-file-spelling (pattern candidates)
   "Find PATTERN's spelling among CANDIDATES, ignoring directory markers.
-Prefer a literal match.  Keep the input if several case variants match."
-  (let (spelling)
+Prefer a literal match.  Return :ambiguous for several case variants
+without a literal match, or nil if no spelling matches."
+  (let (spelling ambiguous)
     (cl-loop for candidate in candidates
              for name = (string-remove-suffix "/" candidate)
              when (string= pattern name) return pattern
              when (and completion-ignore-case (string-equal-ignore-case pattern name))
              do (if (and spelling (not (string= spelling name)))
-                    (cl-return pattern)
+                    ;; A later candidate may still match literally.
+                    (setq ambiguous t)
                   (setq spelling (substring-no-properties name)))
-             finally return spelling)))
+             finally return (if ambiguous :ambiguous spelling))))
+
+(defun nucleo-completion--insert-field (prefix text suffix table &optional original)
+  "Join TEXT to PREFIX and SUFFIX for TABLE, returning the new input and point.
+For a unique candidate, ORIGINAL enables the exact-match return value t."
+  ;; Both a directory candidate and a common prefix can include the slash
+  ;; already after the field.  Move past it even if the text stays the same.
+  (let* ((merge-slash (and (string-prefix-p "/" suffix)
+                           (nucleo-completion--directory-completion-p text table)))
+         (completion (concat prefix text (if merge-slash (substring suffix 1) suffix))))
+    (if (and (not merge-slash) (equal completion original))
+        t
+      (cons completion (+ (length prefix) (length text))))))
 
 (defun nucleo-completion--try-result
     (string point prefix pattern suffix candidates table pred &optional module-p)
@@ -326,24 +340,18 @@ matches exist."
                  (completion-pcm--filename-try-filter candidates)
                candidates)))))
     (cond
+     ((eq exact :ambiguous)
+      ;; Do not enter the next path component until a directory is chosen.
+      (cons string (if (string-prefix-p "/" suffix) point
+                     (+ (length prefix) (length pattern)))))
      (exact
       (cons (concat prefix exact suffix)
             (+ (length prefix) (length exact) (if (string-prefix-p "/" suffix) 1 0))))
      ((null plain-candidates) nil)
      ((null (cdr plain-candidates))
-      (let* ((candidate (car plain-candidates))
-             ;; The file table includes the directory separator in the
-             ;; candidate even when it is already just after point.
-             (merge-slash (and (string-prefix-p "/" suffix)
-                               (nucleo-completion--directory-completion-p candidate table)))
-             (completion (concat prefix candidate
-                                 (if merge-slash (substring suffix 1) suffix)))
-             (newpoint (+ (length prefix) (length candidate))))
-        (nucleo-completion--refine-try-result
-         (if (and (not merge-slash) (string= completion string))
-             t
-           (cons completion newpoint))
-         string point table pred)))
+      (nucleo-completion--refine-try-result
+       (nucleo-completion--insert-field prefix (car plain-candidates) suffix table string)
+       string point table pred))
      (t
       ;; Buffer-specific case pairs can extend the prefix past a native
       ;; mismatch.  The table can extend it again during refinement, so
@@ -368,8 +376,7 @@ matches exist."
                                       plain-candidates)))
                    (nucleo-completion--common-prefix-matches-p
                     common pattern plain-candidates module-p))
-              (let ((result (cons (concat prefix common suffix)
-                                  (+ (length prefix) (length common)))))
+              (let ((result (nucleo-completion--insert-field prefix common suffix table)))
                 ;; Asking the table again would restore the partial emoji.
                 (if (= (length raw) (length common))
                     (nucleo-completion--refine-try-result result string point table pred)

@@ -602,6 +602,56 @@
                   (should (equal (funcall complete "foobar/ba" 9) '("foobar/baz.txt" . 14))))))))
       (delete-directory directory t))))
 
+(ert-deftest nucleo-completion-directory-case-prefix-test ()
+  "A common directory prefix must not turn a relative path into //file."
+  (let ((directory (make-temp-file "nucleo-dir-case-" t))
+        (completion-styles '(nucleo))
+        (completion-category-defaults nil)
+        (completion-category-overrides nil)
+        (completion-ignore-case t)
+        (minibuffer-completing-file-name t))
+    (unwind-protect
+        (let ((default-directory (file-name-as-directory directory)))
+          (make-directory "Src")
+          (when (file-exists-p "src")
+            (ert-skip "The filesystem does not distinguish Src from src"))
+          (make-directory "src")
+          (with-temp-file "Src/file")
+          (with-temp-file "src/file")
+          (dolist (native (if (nucleo-completion--module-ready-p) '(t nil) '(nil)))
+            (cl-letf (((symbol-function 'nucleo-completion--module-ready-p)
+                       (lambda () native)))
+              (let ((result (completion-try-completion
+                             "s/file" #'read-file-name-internal nil 1)))
+                (should (member result '(("Src/file" . 4) ("src/file" . 4))))
+                (should (test-completion (car result) #'read-file-name-internal)))
+              (should (equal (completion-try-completion
+                              "SRC/file" #'read-file-name-internal nil 3)
+                             '("SRC/file" . 3)))
+              (should (equal (completion-try-completion
+                              "src/file" #'read-file-name-internal nil 3)
+                             '("src/file" . 4))))))
+      (delete-directory directory t))))
+
+(ert-deftest nucleo-completion-ambiguous-directory-point-test ()
+  "Only a resolved directory spelling lets TAB advance to the next field."
+  (let ((completion-styles '(nucleo))
+        (completion-ignore-case t)
+        (minibuffer-completing-file-name t))
+    ;; A fixed order puts the literal match after two other case variants.
+    (cl-labels ((table (string pred action)
+                  (if (eq (car-safe action) 'boundaries)
+                      (cons 'boundaries (cons 0 (string-search "/" (cdr action))))
+                    (complete-with-action action '("Src/" "src/" "sRc/") string pred))))
+      (dolist (native (if (nucleo-completion--module-ready-p) '(t nil) '(nil)))
+        (cl-letf (((symbol-function 'nucleo-completion--module-ready-p)
+                   (lambda () native)))
+          (dolist (pos '(1 3))
+            (should (equal (completion-try-completion "SRC/file" #'table nil pos)
+                           (cons "SRC/file" pos)))
+            (should (equal (completion-try-completion "sRc/file" #'table nil pos)
+                           '("sRc/file" . 4)))))))))
+
 (ert-deftest nucleo-completion-directory-only-field-test ()
   "Only directory names can complete a path component before a slash."
   (let ((directory (make-temp-file "nucleo-path-" t))
