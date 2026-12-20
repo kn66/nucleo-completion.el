@@ -46,6 +46,7 @@ The available languages are set by `nucleo-completion-languages'."
       (progn
         (add-hook 'isearch-mode-hook #'nucleo-completion--isearch-enable-expansion)
         (add-hook 'isearch-mode-end-hook #'nucleo-completion--isearch-end)
+        (advice-add 'isearch-repeat :around #'nucleo-completion--isearch-repeat)
         (advice-add 'isearch-search-and-update :before
                     #'nucleo-completion--isearch-retry)
         (advice-add 'isearch-update-from-string-properties :around
@@ -53,6 +54,7 @@ The available languages are set by `nucleo-completion-languages'."
     (remove-hook 'isearch-mode-hook #'nucleo-completion--isearch-enable-expansion)
     (remove-hook 'isearch-mode-end-hook #'nucleo-completion--isearch-end)
     (nucleo-completion--isearch-end)
+    (advice-remove 'isearch-repeat #'nucleo-completion--isearch-repeat)
     (advice-remove 'isearch-search-and-update #'nucleo-completion--isearch-retry)
     (advice-remove 'isearch-update-from-string-properties
                    #'nucleo-completion--isearch-restore-properties)
@@ -133,6 +135,21 @@ The available languages are set by `nucleo-completion-languages'."
             (setq regexp combined)))))))
 
 (put 'nucleo-completion--isearch-regexp 'isearch-message-prefix "Nucleo ")
+
+(defun nucleo-completion--isearch-repeat (repeat direction &rest args)
+  "Call REPEAT in DIRECTION with ARGS, keeping the last search's origin."
+  (if (and (> (or (car args) 1) 1)
+           (eq isearch-regexp-function #'nucleo-completion--isearch-regexp))
+      ;; Emacs sets the barrier once before the loop.  Move it before each
+      ;; search so a new reading can match anywhere after the preceding hit.
+      ;; Let Isearch save the final barrier in its single undo state.
+      (let* ((search isearch-search-fun-function)
+             (isearch-search-fun-function
+              (lambda ()
+                (setq isearch-barrier (point))
+                (funcall (or search #'isearch-search-fun-default)))))
+        (apply repeat direction args))
+    (apply repeat direction args)))
 
 (defun nucleo-completion--isearch-retry ()
   "Retry Isearch when extending the input may produce a new reading."

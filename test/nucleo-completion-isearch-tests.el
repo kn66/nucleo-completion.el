@@ -107,6 +107,37 @@
             (when (bound-and-true-p isearch-mode) (isearch-done))
             (nucleo-completion-isearch-mode -1)))))))
 
+(ert-deftest nucleo-completion-isearch-counted-repeat-test ()
+  "Extending a search stays on the occurrence selected by a numeric repeat."
+  (let ((search-default-mode nil)
+        (search-ring nil)
+        (nucleo-completion-languages '(japanese)))
+    (cl-letf (((symbol-function 'nucleo-completion--module-ready-p) (lambda () t))
+              ((symbol-function 'nucleo-completion-isearch-regexp) #'ignore))
+      (save-window-excursion
+        (with-temp-buffer
+          (switch-to-buffer (current-buffer))
+          (insert "foo foo foo")
+          (unwind-protect
+              (progn
+                (nucleo-completion-isearch-mode 1)
+                (dolist (forward '(t nil))
+                  (goto-char (if forward (point-min) (point-max)))
+                  (if forward (isearch-forward nil t) (isearch-backward nil t))
+                  (isearch-process-search-string "fo" "fo")
+                  (if forward (isearch-repeat-forward 2) (isearch-repeat-backward 2))
+                  (should (= (point) (if forward 11 1)))
+                  (isearch-process-search-string "o" "o")
+                  (should isearch-success)
+                  (should (= (point) (if forward 12 1)))
+                  (isearch-delete-char)
+                  (should (= (point) (if forward 11 1)))
+                  (isearch-delete-char)
+                  (should (= (point) (if forward 3 9)))
+                  (isearch-done t)))
+            (when isearch-mode (isearch-done t))
+            (nucleo-completion-isearch-mode -1)))))))
+
 (ert-deftest nucleo-completion-isearch-disable-before-undo-test ()
   (let* ((search-default-mode nil)
          (search-ring nil)

@@ -349,6 +349,29 @@
     (should (equal (completion-try-completion "foo" '("foo$bar1" "foo$bar2") nil 3)
                    '("foo$bar" . 7)))))
 
+(ert-deftest nucleo-completion-try-native-case-prefix-test ()
+  "Buffer-local case pairs must not narrow native matches after TAB."
+  (skip-unless (nucleo-completion--module-ready-p))
+  (with-temp-buffer
+    (let ((completion-styles '(nucleo))
+          (completion-ignore-case t)
+          (case-table (copy-case-table (standard-case-table))))
+      (set-case-syntax-pair ?x ?q case-table)
+      (set-case-table case-table)
+      (dolist (example '(("a" "a" "axle1" "aqle2")
+                         ("a" "ab" "abxle1" "abqle2")
+                         ("x" "x" "aqwerty1x" "aqwerty2x")
+                         ("a" "abX" "abX1" "abx2")
+                         ("a" "aÄ" "aÄ1" "aä2")))
+        (pcase-let* ((`(,query ,expected . ,table) example)
+                     (before (completion-all-completions query table nil 1))
+                     (`(,input . ,pos) (completion-try-completion query table nil 1)))
+          (ert-info ((format "Completing %S in %S" query table))
+            (should (= (length before) 2))
+            (should (equal input expected))
+            (should (equal (completion-all-completions input table nil pos) before)))))
+      (should (eq (current-case-table) case-table)))))
+
 (ert-deftest nucleo-completion-try-emoji-common-prefix-test ()
   "TAB stops before a partial emoji and keeps a complete shared emoji."
   (let ((completion-styles '(nucleo)))

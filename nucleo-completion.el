@@ -276,22 +276,29 @@ matches exist."
          (if (string= completion string) t (cons completion newpoint))
          string point table pred)))
      (t
-      (let* ((raw (try-completion "" plain-candidates))
-             (trim (and (stringp raw)
-                        (nucleo-completion--possible-emoji-prefix-p raw (length raw))))
-             (common (if trim
-                         (nucleo-completion--whole-emoji-prefix raw plain-candidates)
-                       raw)))
-        (if (and (stringp common) (> (length common) (length pattern))
-                 (nucleo-completion--common-prefix-matches-p
-                  common pattern plain-candidates module-p))
-            (let ((result (cons (concat prefix common suffix)
-                                (+ (length prefix) (length common)))))
-              ;; Asking the table again would restore the partial emoji.
-              (if (= (length raw) (length common))
-                  (nucleo-completion--refine-try-result result string point table pred)
-                result))
-          (cons string point)))))))
+      ;; Buffer-specific case pairs can extend the prefix past a native
+      ;; mismatch.  The table can extend it again during refinement, so
+      ;; use standard Unicode case pairs for both steps and validation.
+      (with-case-table (if (and completion-ignore-case
+                                (nucleo-completion--native-matcher-p))
+                           (standard-case-table)
+                         (current-case-table))
+        (let* ((raw (try-completion "" plain-candidates))
+               (trim (and (stringp raw)
+                          (nucleo-completion--possible-emoji-prefix-p raw (length raw))))
+               (common (if trim
+                           (nucleo-completion--whole-emoji-prefix raw plain-candidates)
+                         raw)))
+          (if (and (stringp common) (> (length common) (length pattern))
+                   (nucleo-completion--common-prefix-matches-p
+                    common pattern plain-candidates module-p))
+              (let ((result (cons (concat prefix common suffix)
+                                  (+ (length prefix) (length common)))))
+                ;; Asking the table again would restore the partial emoji.
+                (if (= (length raw) (length common))
+                    (nucleo-completion--refine-try-result result string point table pred)
+                  result))
+            (cons string point))))))))
 
 (defun nucleo-completion--rank-completions
     (prefix pattern table pred module-p expanded-regexp-p
