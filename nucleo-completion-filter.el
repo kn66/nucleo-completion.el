@@ -75,9 +75,11 @@ Return a (CANDIDATES TOP-INFO FULL-SCORES) bundle."
     (list all nil nil))
    (module-p
     (let* ((terms (and expanded-regexp-p (nucleo-completion--terms needle)))
-           ;; The grouped subsequence scan is sufficient for plain ASCII.
+           ;; Nucleo can normalize graphemes in the query even when
+           ;; every candidate is ASCII.
            (mixed (and (cdr terms)
-                       (or (cl-some #'nucleo-completion--pattern-constraint-p terms)
+                       (or (string-match-p "[^[:ascii:]]" needle)
+                           (cl-some #'nucleo-completion--pattern-constraint-p terms)
                            (cl-some (lambda (candidate)
                                       (string-match-p "[^[:ascii:]]" candidate))
                                     all))))

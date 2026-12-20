@@ -41,6 +41,36 @@
                        '("fb" "foo-baz" "foobar")
                      '("foobar" "foo-baz" "fb"))))))
 
+(ert-deftest nucleo-completion-mixed-keycap-ascii-table-test ()
+  "A fullwidth reading and a keycap match even on an ASCII-only table."
+  (skip-unless (nucleo-completion--module-ready-p))
+  (let ((completion-styles '(nucleo))
+        (nucleo-completion-languages '(japanese))
+        (threshold nucleo-completion--native-regexp-minimum-candidates)
+        (query "ｆｏｏ 1️⃣"))
+    (dolist (size (list 2 (1- threshold) threshold))
+      (dolist (other '("bar" "無関係"))
+        (let ((table (cons "foo1" (cons other (make-list (- size 2) "foo2")))))
+          (ert-info ((format "Table size %d, unrelated row %S" size other))
+            (should (equal (completion-all-completions query table nil (length query))
+                           '("foo1")))
+            (should (equal (completion-try-completion query table nil (length query))
+                           '("foo1" . 4)))))))))
+
+(ert-deftest nucleo-completion-mixed-combining-regexp-test ()
+  "A custom expansion can satisfy one term while Nucleo normalizes another."
+  (skip-unless (nucleo-completion--module-ready-p))
+  (let ((completion-styles '(nucleo))
+        (nucleo-completion-languages nil)
+        (nucleo-completion-regexp-functions
+         (list (lambda (term) (when (equal term "zz") "foo"))))
+        (table '("xbfoo" "xb" "foo")))
+    (dolist (query '("x\u0301b zz" "zz x\u0301b"))
+      (should (equal (completion-all-completions query table nil (length query))
+                     '("xbfoo")))
+      (should (equal (completion-try-completion query table nil (length query))
+                     '("xbfoo" . 5))))))
+
 (ert-deftest nucleo-completion-native-mixed-parity-test ()
   "Compare small-table native results with the per-term scan."
   (skip-unless (nucleo-completion--module-ready-p))
