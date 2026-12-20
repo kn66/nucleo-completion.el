@@ -603,7 +603,7 @@
       (delete-directory directory t))))
 
 (ert-deftest nucleo-completion-directory-case-prefix-test ()
-  "A common directory prefix must not turn a relative path into //file."
+  "A case-insensitive prefix must not choose a directory spelling."
   (let ((directory (make-temp-file "nucleo-dir-case-" t))
         (completion-styles '(nucleo))
         (completion-category-defaults nil)
@@ -616,15 +616,15 @@
           (when (file-exists-p "src")
             (ert-skip "The filesystem does not distinguish Src from src"))
           (make-directory "src")
-          (with-temp-file "Src/file")
           (with-temp-file "src/file")
           (dolist (native (if (nucleo-completion--module-ready-p) '(t nil) '(nil)))
             (cl-letf (((symbol-function 'nucleo-completion--module-ready-p)
                        (lambda () native)))
-              (let ((result (completion-try-completion
-                             "s/file" #'read-file-name-internal nil 1)))
-                (should (member result '(("Src/file" . 4) ("src/file" . 4))))
-                (should (test-completion (car result) #'read-file-name-internal)))
+              (dolist (input '("s" "sr" "s/file" "sr/file" "S/file"))
+                (let ((pos (or (string-search "/" input) (length input))))
+                  (should (equal (completion-try-completion
+                                  input #'read-file-name-internal nil pos)
+                                 (cons input pos)))))
               (should (equal (completion-try-completion
                               "SRC/file" #'read-file-name-internal nil 3)
                              '("SRC/file" . 3)))
@@ -707,6 +707,27 @@
     (should (equal (completion-try-completion
                     "$NUCLEOTEST/config" #'read-file-name-internal nil 11)
                    '("$NUCLEOTESTDIR/config" . 14)))))
+
+(ert-deftest nucleo-completion-trailing-relative-directory-test ()
+  "Dots in a sibling name must not override a trailing . or .. field."
+  (let ((directory (make-temp-file "nucleo-dots-" t))
+        (completion-styles '(nucleo))
+        (completion-category-defaults nil)
+        (completion-category-overrides nil)
+        (minibuffer-completing-file-name t))
+    (unwind-protect
+        (let ((default-directory (file-name-as-directory directory)))
+          (make-directory "v1.2.3")
+          (dolist (native (if (nucleo-completion--module-ready-p) '(t nil) '(nil)))
+            (cl-letf (((symbol-function 'nucleo-completion--module-ready-p)
+                       (lambda () native)))
+              (dolist (completion-ignore-case '(nil t))
+                (pcase-dolist (`(,input ,expected)
+                               '(("." ".") (".." "../") ("./." "./.") ("./.." "./../")))
+                  (should (equal (completion-try-completion
+                                  input #'read-file-name-internal nil (length input))
+                                 (cons expected (length expected)))))))))
+      (delete-directory directory t))))
 
 (ert-deftest nucleo-completion-relative-directory-field-test ()
   "A fuzzy match for dots must not replace the current or parent directory."

@@ -288,6 +288,7 @@ Flex drops ignored names before checking exactness.  A directory can
 match an ignored extension even before its slash has been typed."
   (and (nucleo-completion--file-completion-p table)
        (or completion-ignore-case
+           (member pattern '("." ".."))
            (nucleo-completion--intermediate-directory-p prefix suffix table)
            (let ((directory (concat pattern "/")))
              (cl-some (lambda (extension)
@@ -334,7 +335,7 @@ operator and normalization checks outside interrupted completion.
 When multiple candidates exist but their common prefix does not
 extend PATTERN, return STRING unchanged at POINT to indicate that
 matches exist."
-  (let* ((exact (and (cdr candidates)
+  (let* ((exact (and (or (cdr candidates) (member pattern '("." "..")))
                      (nucleo-completion--check-file-spelling-p pattern table prefix suffix)
                      (nucleo-completion--exact-file-spelling pattern candidates)))
          ;; Ignore extensions only for insertion, and never discard an
@@ -351,6 +352,9 @@ matches exist."
       ;; Do not enter the next path component until a directory is chosen.
       (cons string (if (string-prefix-p "/" suffix) point
                      (+ (length prefix) (length pattern)))))
+     ;; Keep "." available for hidden names, but enter the parent on "..".
+     ((and (equal exact "..") (member "../" candidates))
+      (nucleo-completion--insert-field prefix "../" suffix table))
      (exact
       (cons (concat prefix exact suffix)
             (+ (length prefix) (length exact) (if (string-prefix-p "/" suffix) 1 0))))
@@ -374,6 +378,10 @@ matches exist."
                            (nucleo-completion--whole-emoji-prefix raw plain-candidates)
                          raw)))
           (if (and (stringp common)
+                   ;; Distinct directory names can share the slash only
+                   ;; under case folding.  Do not pick the first spelling.
+                   (not (and completion-ignore-case
+                             (nucleo-completion--directory-completion-p common table)))
                    (or (> (length common) (length pattern))
                        (and completion-ignore-case
                             (nucleo-completion--file-completion-p table)
