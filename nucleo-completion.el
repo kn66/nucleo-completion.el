@@ -276,6 +276,16 @@ in undisplayed buffers.  A complete emoji may be shared by every row."
           (setq start next))))
     (if (= end (length common)) common (substring common 0 end))))
 
+(defun nucleo-completion--ignored-file-input (pattern suffix)
+  "Return the name that Flex might discard for PATTERN before SUFFIX.
+Directory candidates include the separator outside the current field."
+  (when minibuffer-completing-file-name
+    (let ((name (if (string-prefix-p "/" suffix) (concat pattern "/") pattern)))
+      (when (cl-some (lambda (extension)
+                       (string-suffix-p extension name case-fold-search))
+                     completion-ignored-extensions)
+        name))))
+
 (defun nucleo-completion--try-result
     (string point prefix pattern suffix candidates table pred &optional module-p)
   "Return a `try-completion' result from filtered CANDIDATES.
@@ -291,7 +301,13 @@ matches exist."
   ;; list for display and for reuse after an interruption.
   (when (and minibuffer-completing-file-name
              (fboundp 'completion-pcm--filename-try-filter))
-    (setq candidates (completion-pcm--filename-try-filter candidates)))
+    (let ((name (nucleo-completion--ignored-file-input pattern suffix)))
+      ;; Keep ambiguity for an exact file.  An existing slash already
+      ;; selects the directory, so move point past it as for a unique match.
+      (if (and name (member name candidates))
+          (when (string-prefix-p "/" suffix)
+            (setq candidates (list name)))
+        (setq candidates (completion-pcm--filename-try-filter candidates)))))
   (let ((plain-candidates (nucleo-completion--plain-unique-candidates candidates)))
     (cond
      ((null plain-candidates) nil)
@@ -380,6 +396,8 @@ TABLE, PRED, and POINT follow `completion-try-completion' semantics."
               ;; Flex treats separators literally and can insert a space
               ;; even when the next query would reject it.
               (unless (or module-p expanded (bound-and-true-p completion-flex-nospace)
+                          ;; Flex drops ignored names before checking exactness.
+                          (nucleo-completion--ignored-file-input pattern suffix)
                           (string-match-p "[[:space:]]" pattern))
                 ;; Long terms can exceed Emacs's regexp size limit.
                 (ignore-error invalid-regexp

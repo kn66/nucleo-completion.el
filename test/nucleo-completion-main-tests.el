@@ -658,6 +658,65 @@
                     "$NUCLEOTEST/config" #'read-file-name-internal nil 11)
                    '("$NUCLEOTESTDIR/config" . 14)))))
 
+(ert-deftest nucleo-completion-exact-ignored-directory-test ()
+  "TAB on .git/config must not substitute a sibling .github directory."
+  (let ((directory (make-temp-file "nucleo-exact-dir-" t))
+        (completion-styles '(nucleo))
+        (completion-category-defaults nil)
+        (completion-category-overrides nil)
+        (completion-ignored-extensions '(".git/"))
+        (minibuffer-completing-file-name t))
+    (unwind-protect
+        (let ((default-directory (file-name-as-directory directory)))
+          (make-directory ".git")
+          (make-directory ".github")
+          (with-temp-file ".git/config")
+          (dolist (native (if (nucleo-completion--module-ready-p) '(t nil) '(nil)))
+            (cl-letf (((symbol-function 'nucleo-completion--module-ready-p)
+                       (lambda () native)))
+              (dolist (pos '(4 2))
+                (should (equal (completion-try-completion
+                                ".git/config" #'read-file-name-internal nil pos)
+                               '(".git/config" . 5))))
+              (should (equal (completion-try-completion
+                              ".gi/config" #'read-file-name-internal nil 3)
+                             '(".github/config" . 8))))))
+      (delete-directory directory t))))
+
+(ert-deftest nucleo-completion-exact-ignored-file-test ()
+  "An ignored exact file remains valid even with a longer alternative."
+  (let ((directory (make-temp-file "nucleo-exact-file-" t))
+        (completion-styles '(nucleo))
+        (completion-category-defaults nil)
+        (completion-category-overrides nil)
+        (completion-ignored-extensions '(".elc"))
+        (minibuffer-completing-file-name t))
+    (unwind-protect
+        (let ((default-directory (file-name-as-directory directory)))
+          (with-temp-file "foo.elc")
+          (with-temp-file "foo.elc.old")
+          (dolist (native (if (nucleo-completion--module-ready-p) '(t nil) '(nil)))
+            (cl-letf (((symbol-function 'nucleo-completion--module-ready-p)
+                       (lambda () native)))
+              (should (equal (completion-try-completion
+                              "foo.elc" #'read-file-name-internal nil 7)
+                             '("foo.elc" . 7)))
+              (should (eq (completion-try-completion
+                           "foo.elc" #'read-file-name-internal
+                           (lambda (name) (string-suffix-p ".elc" name)) 7)
+                          t))
+              (should (equal (completion-try-completion
+                              "foo.el" #'read-file-name-internal nil 6)
+                             '("foo.elc.old" . 11)))
+              (should (equal (completion-try-completion
+                              "foo.elc" #'read-file-name-internal
+                              (lambda (name) (string-suffix-p ".old" name)) 7)
+                             '("foo.elc.old" . 11)))
+              (should (equal (sort (completion-all-completions
+                                    "foo.elc" #'read-file-name-internal nil 7) #'string<)
+                             '("foo.elc" "foo.elc.old"))))))
+      (delete-directory directory t))))
+
 (ert-deftest nucleo-completion-file-ignored-extensions-test ()
   (let ((completion-styles '(nucleo))
         (completion-category-defaults nil)
