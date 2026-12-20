@@ -471,6 +471,24 @@
         (should (equal (nucleo-completion-try-completion "fo" table nil 2)
                        '("FOO" . 3)))))))
 
+(ert-deftest nucleo-completion-interrupt-native-case-extension-test ()
+  "An Emacs case pair must not introduce a match absent from the native scan."
+  (skip-unless (nucleo-completion--module-ready-p))
+  (with-temp-buffer
+    (let ((completion-ignore-case t)
+          (nucleo-completion-languages nil)
+          (table '("axle" "arid"))
+          (case-table (copy-case-table (standard-case-table))))
+      (should (nucleo-completion-all-completions "a" table))
+      (set-case-syntax-pair ?x ?q case-table)
+      (set-case-table case-table)
+      (let ((unread-command-events (list ?x)))
+        (should-not (nucleo-completion-try-completion "aq" table nil 2))
+        (should-not (nucleo-completion-all-completions "aq" table))
+        (should (equal (nucleo-completion-try-completion "aX" table nil 2)
+                       '("axle" . 4))))
+      (should-not (nucleo-completion-try-completion "aq" table nil 2)))))
+
 (ert-deftest nucleo-completion-interrupt-mutated-regexp-test ()
   "Editing a regexp in place invalidates both display and insertion."
   (let* ((table '("foobar" "forest"))
@@ -494,6 +512,31 @@
       (should-not (nucleo-completion-try-completion "fo" table nil 2)))
     (should (equal (nucleo-completion-try-completion "fo" table nil 2)
                    '("forest" . 6)))))
+
+(ert-deftest nucleo-completion-try-interrupt-detached-string-test ()
+  "Mutating a replaced string must not change the saved insertion."
+  (let* ((original (copy-sequence "foo"))
+         (table (list original "bar")))
+    (should (equal (nucleo-completion-all-completions "fo" table) '("foo")))
+    (setcar table (copy-sequence original))
+    (aset original 0 ?z)
+    (let ((unread-command-events (list ?x)))
+      (should (equal (nucleo-completion-try-completion "fo" table nil 2)
+                     '("foo" . 3))))))
+
+(ert-deftest nucleo-completion-try-interrupt-lazy-string-test ()
+  "A lazily highlighted row must not expose the saved insertion string."
+  (let ((completion-lazy-hilit t)
+        (table (list (copy-sequence "foo"))))
+    (should (equal (nucleo-completion-all-completions "f" table) '("foo")))
+    (setcar table (copy-sequence (car table)))
+    (let ((unread-command-events (list ?x)))
+      (dolist (query '("f" "fo"))
+        (let ((rows (nucleo-completion-all-completions query table)))
+          (should (equal rows '("foo")))
+          (aset (car rows) 0 ?z)
+          (should (equal (nucleo-completion-try-completion "f" table nil 1)
+                         '("foo" . 3))))))))
 
 (ert-deftest nucleo-completion-try-interrupt-added-match-test ()
   "A new match can invalidate a unique result or a shared prefix."

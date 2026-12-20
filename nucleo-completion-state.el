@@ -102,6 +102,15 @@ candidates from a different completion source."
               (nucleo-completion--filter-settings
                regexp-list (nucleo-completion--native-matcher-p)))))
 
+(defun nucleo-completion--copy-ranked-candidates (candidates context)
+  "Isolate CANDIDATES saved for insertion from the table and displayed rows.
+A caller can replace a string with an equal copy and mutate the original
+without changing the table snapshot.  Only copy strings for the bounded
+tables in CONTEXT that support interrupted insertion."
+  (if (nucleo-completion--context-insertion-snapshot context)
+      (mapcar #'copy-sequence candidates)
+    (copy-sequence candidates)))
+
 (defun nucleo-completion--record-current-result
     (prefix needle all context &optional base-size top-info)
   "Record ALL as the current completion result for PREFIX and NEEDLE.
@@ -111,7 +120,8 @@ PREFIX is applied.  TOP-INFO preserves native match positions for
 an unchanged query."
   (setq nucleo-completion--saved-result
         (nucleo-completion--make-result
-         :prefix prefix :pattern needle :candidates (copy-sequence all)
+         :prefix prefix :pattern needle
+         :candidates (nucleo-completion--copy-ranked-candidates all context)
          :context context :base-size base-size :top-info top-info)
         nucleo-completion--filtering-p (not (string-empty-p needle))))
 
@@ -158,18 +168,26 @@ or Unicode normalization, and expanders can add matches as we type."
               (nucleo-completion--result-context result)
               table pred completion-regexp-list))
     (let ((previous (nucleo-completion--result-pattern result))
-          (candidates (nucleo-completion--result-candidates result)))
-      (cond
-       ;; Attaching the base size must leave the saved list intact.
-       ((string= pattern previous) (copy-sequence candidates))
-       ((nucleo-completion--safe-extension-p previous pattern candidates)
-        (let ((case-fold-search completion-ignore-case)
-              (terms (nucleo-completion--terms pattern)))
-          (cl-loop for candidate in candidates
-                   when (cl-loop for term in terms
-                                 always (nucleo-completion--subsequence-p
-                                         term candidate))
-                   collect candidate)))))))
+          (candidates (nucleo-completion--result-candidates result))
+          (context (nucleo-completion--result-context result)))
+      (if (string= pattern previous)
+          (nucleo-completion--copy-ranked-candidates candidates context)
+        ;; Native ASCII matching ignores buffer-specific case pairs.
+        ;; Use the same folding for the prefix check and the new terms.
+        (with-case-table (if (and completion-ignore-case
+                                  (nucleo-completion--native-matcher-p))
+                             ascii-case-table
+                           (current-case-table))
+          (when (nucleo-completion--safe-extension-p previous pattern candidates)
+            (let ((case-fold-search completion-ignore-case)
+                  (terms (nucleo-completion--terms pattern)))
+              (cl-loop for candidate in candidates
+                       when (cl-loop for term in terms
+                                     always (nucleo-completion--subsequence-p
+                                             term candidate))
+                       collect (if (nucleo-completion--context-insertion-snapshot context)
+                                   (copy-sequence candidate)
+                                 candidate)))))))))
 
 (provide 'nucleo-completion-state)
 ;;; nucleo-completion-state.el ends here
