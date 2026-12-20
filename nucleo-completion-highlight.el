@@ -153,21 +153,36 @@ SCORE is compared to MAX-SCORE."
            collect match
            do (setq start (1+ match))))
 
+(defconst nucleo-completion--compound-grapheme-regexp
+  (rx (or (regexp "\\c^") "\u200D"
+          (repeat 2 (any (?\U0001F1E6 . ?\U0001F1FF)))
+          (any (?\U0001F3FB . ?\U0001F3FF))))
+  "Combining marks, emoji joiners, regional indicator pairs and skin tones.
+Nucleo matches the first character of a grapheme.  Literal lookup can
+instead highlight an interior character or the base of a voiced kana.")
+
 (defun nucleo-completion--highlight-indices (terms haystack)
   "Find fuzzy positions for TERMS in HAYSTACK.
 Match terms independently because a language expansion can satisfy
 one term without a Nucleo match for the whole query."
   (cl-loop with native = (nucleo-completion--native-matcher-p)
-           ;; A literal kana can be just the base of a different voiced kana.
-           with combining = (and native (string-match-p "\\c^" haystack))
+           with grapheme-regexp = nucleo-completion--compound-grapheme-regexp
+           with compound = (and native (string-match-p grapheme-regexp haystack))
+           ;; Only native fuzzy matching ignores buffer-specific case pairs.
+           with fold-native = (and native completion-ignore-case
+                                   (not (eq (current-case-table) (standard-case-table))))
            for term in terms
            for constraint = (and native
-                                 (or combining
-                                     (string-match-p "\\c^" term)
+                                 (or compound
+                                     (string-match-p grapheme-regexp term)
                                      (nucleo-completion--pattern-constraint-p term)))
            ;; Keep the earliest subsequence for ordinary fuzzy terms.
-           for literal = (unless constraint
-                           (nucleo-completion--subsequence-indices term haystack))
+           for literal = (cond
+                          (constraint nil)
+                          (fold-native
+                           (with-case-table (standard-case-table)
+                             (nucleo-completion--subsequence-indices term haystack)))
+                          (t (nucleo-completion--subsequence-indices term haystack)))
            if literal append literal
            ;; Nucleo can normalize graphemes on either side of the match.
            else if (and native (or constraint
