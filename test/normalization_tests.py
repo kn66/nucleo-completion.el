@@ -25,12 +25,22 @@ class NormalizationTests(unittest.TestCase):
         shutil.copyfile(snapshot, self.snapshot)
         self.output = root / TABLE
         self.output.parent.mkdir(parents=True)
-        # A different host UCD with no usable character lookup functions.
-        (data / "unicodedata.py").write_text("unidata_version = '0.0.0'\n", encoding="ascii")
 
     def generate(self, *args):
+        # A file beside the script cannot shadow a built-in unicodedata or
+        # override an already imported module. Install the stub in the child.
+        runner = """
+import runpy
+import sys
+from types import SimpleNamespace
+
+sys.modules["unicodedata"] = SimpleNamespace(unidata_version="0.0.0")
+sys.argv.pop(0)
+runpy.run_path(sys.argv[0], run_name="__main__")
+"""
         return subprocess.run(
-            [sys.executable, "-S", self.script, *args], capture_output=True, text=True
+            [sys.executable, "-I", "-S", "-c", runner, self.script, *args],
+            capture_output=True, text=True,
         )
 
     def test_generation_ignores_host_unicode(self):
