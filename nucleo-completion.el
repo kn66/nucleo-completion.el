@@ -373,7 +373,11 @@ matches exist."
                          (current-case-table))
         (let* ((fold-file-case (and completion-ignore-case
                                     (nucleo-completion--file-completion-p table)))
-               (raw (try-completion "" plain-candidates))
+               ;; A folded prefix can borrow the first candidate's spelling.
+               ;; Insert only the part shared literally by every file name.
+               (raw (let ((completion-ignore-case
+                           (and completion-ignore-case (not fold-file-case))))
+                      (try-completion "" plain-candidates)))
                (trim (and (stringp raw)
                           (nucleo-completion--possible-emoji-prefix-p raw (length raw))))
                (common (if trim
@@ -384,16 +388,11 @@ matches exist."
                        (and fold-file-case
                             (not (string= common pattern))
                             (string-equal-ignore-case common pattern)))
-                   ;; Case folding can borrow the first candidate's spelling.
-                   ;; A second TAB would then treat it as a literal match.
-                   (or (not fold-file-case)
-                       (cl-every (lambda (name) (string-prefix-p common name))
-                                 plain-candidates))
                    (nucleo-completion--common-prefix-matches-p
                     common pattern plain-candidates module-p))
               (let ((result (nucleo-completion--insert-field prefix common suffix table)))
-                ;; Asking the table again would restore the partial emoji.
-                (if (= (length raw) (length common))
+                ;; Refinement could restore an ambiguous spelling or partial emoji.
+                (if (and (not fold-file-case) (= (length raw) (length common)))
                     (nucleo-completion--refine-try-result result string point table pred)
                   result))
             (cons string point))))))))
@@ -431,9 +430,16 @@ TABLE, PRED, and POINT follow `completion-try-completion' semantics."
       (nucleo-completion--reset-completion-state))
      ((string-empty-p pattern)
       (nucleo-completion--reset-completion-state)
-      (nucleo-completion--refine-try-result
-       (completion-flex-try-completion string table pred point)
-       string point table pred))
+      ;; Flex can choose a case variant before the first character is typed.
+      (if (and completion-ignore-case (nucleo-completion--file-completion-p table))
+          (let ((candidates (car (nucleo-completion--initial-completion-data
+                                  prefix table pred))))
+            (nucleo-completion--try-result
+             string point prefix pattern suffix candidates table pred
+             (nucleo-completion--native-matcher-p)))
+        (nucleo-completion--refine-try-result
+         (completion-flex-try-completion string table pred point)
+         string point table pred)))
      (t
       ;; Even plain ASCII can match accented candidates through Nucleo's
       ;; normalization.  Flex alone can miss those alternatives.
