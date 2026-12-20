@@ -276,15 +276,31 @@ in undisplayed buffers.  A complete emoji may be shared by every row."
           (setq start next))))
     (if (= end (length common)) common (substring common 0 end))))
 
-(defun nucleo-completion--ignored-file-input (pattern suffix)
-  "Return the name that Flex might discard for PATTERN before SUFFIX.
-Directory candidates include the separator outside the current field."
-  (when minibuffer-completing-file-name
-    (let ((name (if (string-prefix-p "/" suffix) (concat pattern "/") pattern)))
-      (when (cl-some (lambda (extension)
-                       (string-suffix-p extension name case-fold-search))
-                     completion-ignored-extensions)
-        name))))
+(defun nucleo-completion--check-file-spelling-p (pattern table)
+  "Whether PATTERN needs the original file candidates from TABLE.
+Flex drops ignored names before checking exactness.  A directory can
+match an ignored extension even before its slash has been typed."
+  (and (nucleo-completion--file-completion-p table)
+       (or completion-ignore-case
+           (let ((directory (concat pattern "/")))
+             (cl-some (lambda (extension)
+                        (string-suffix-p extension
+                                         (if (directory-name-p extension) directory pattern)
+                                         case-fold-search))
+                      completion-ignored-extensions)))))
+
+(defun nucleo-completion--exact-file-spelling (pattern candidates)
+  "Find PATTERN's spelling among CANDIDATES, ignoring directory markers.
+Prefer a literal match.  Keep the input if several case variants match."
+  (let (spelling)
+    (cl-loop for candidate in candidates
+             for name = (string-remove-suffix "/" candidate)
+             when (string= pattern name) return pattern
+             when (and completion-ignore-case (string-equal-ignore-case pattern name))
+             do (if (and spelling (not (string= spelling name)))
+                    (cl-return pattern)
+                  (setq spelling (substring-no-properties name)))
+             finally return spelling)))
 
 (defun nucleo-completion--try-result
     (string point prefix pattern suffix candidates table pred &optional module-p)
@@ -297,19 +313,22 @@ operator and normalization checks outside interrupted completion.
 When multiple candidates exist but their common prefix does not
 extend PATTERN, return STRING unchanged at POINT to indicate that
 matches exist."
-  ;; Like flex, ignore extensions only for insertion.  Keep the full ranked
-  ;; list for display and for reuse after an interruption.
-  (when (and minibuffer-completing-file-name
-             (fboundp 'completion-pcm--filename-try-filter))
-    (let ((name (nucleo-completion--ignored-file-input pattern suffix)))
-      ;; Keep ambiguity for an exact file.  An existing slash already
-      ;; selects the directory, so move point past it as for a unique match.
-      (if (and name (member name candidates))
-          (when (string-prefix-p "/" suffix)
-            (setq candidates (list name)))
-        (setq candidates (completion-pcm--filename-try-filter candidates)))))
-  (let ((plain-candidates (nucleo-completion--plain-unique-candidates candidates)))
+  (let* ((exact (and (cdr candidates)
+                     (nucleo-completion--check-file-spelling-p pattern table)
+                     (nucleo-completion--exact-file-spelling pattern candidates)))
+         ;; Ignore extensions only for insertion, and never discard an
+         ;; exact field in favor of a longer name.
+         (plain-candidates
+          (unless exact
+            (nucleo-completion--plain-unique-candidates
+             (if (and minibuffer-completing-file-name
+                      (fboundp 'completion-pcm--filename-try-filter))
+                 (completion-pcm--filename-try-filter candidates)
+               candidates)))))
     (cond
+     (exact
+      (cons (concat prefix exact suffix)
+            (+ (length prefix) (length exact) (if (string-prefix-p "/" suffix) 1 0))))
      ((null plain-candidates) nil)
      ((null (cdr plain-candidates))
       (let* ((candidate (car plain-candidates))
@@ -339,7 +358,14 @@ matches exist."
                (common (if trim
                            (nucleo-completion--whole-emoji-prefix raw plain-candidates)
                          raw)))
-          (if (and (stringp common) (> (length common) (length pattern))
+          (if (and (stringp common)
+                   (or (> (length common) (length pattern))
+                       (and completion-ignore-case
+                            (nucleo-completion--file-completion-p table)
+                            (not (string= common pattern))
+                            (string-equal-ignore-case common pattern)
+                            (cl-every (lambda (name) (string-prefix-p common name))
+                                      plain-candidates)))
                    (nucleo-completion--common-prefix-matches-p
                     common pattern plain-candidates module-p))
               (let ((result (cons (concat prefix common suffix)
@@ -396,8 +422,7 @@ TABLE, PRED, and POINT follow `completion-try-completion' semantics."
               ;; Flex treats separators literally and can insert a space
               ;; even when the next query would reject it.
               (unless (or module-p expanded (bound-and-true-p completion-flex-nospace)
-                          ;; Flex drops ignored names before checking exactness.
-                          (nucleo-completion--ignored-file-input pattern suffix)
+                          (nucleo-completion--check-file-spelling-p pattern table)
                           (string-match-p "[[:space:]]" pattern))
                 ;; Long terms can exceed Emacs's regexp size limit.
                 (ignore-error invalid-regexp

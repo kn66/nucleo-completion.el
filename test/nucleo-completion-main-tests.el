@@ -680,7 +680,63 @@
                                '(".git/config" . 5))))
               (should (equal (completion-try-completion
                               ".gi/config" #'read-file-name-internal nil 3)
-                             '(".github/config" . 8))))))
+                             '(".github/config" . 8)))
+              (let ((completion-ignore-case t))
+                (should (equal (completion-try-completion
+                                ".GIT/config" #'read-file-name-internal nil 4)
+                               '(".git/config" . 5)))))))
+      (delete-directory directory t))))
+
+(ert-deftest nucleo-completion-ignored-directory-without-slash-test ()
+  "A directory name can be complete before its trailing slash is typed."
+  (let ((directory (make-temp-file "nucleo-no-slash-" t))
+        (completion-styles '(nucleo))
+        (completion-category-defaults nil)
+        (completion-category-overrides nil)
+        (completion-ignored-extensions '(".git/"))
+        (minibuffer-completing-file-name t))
+    (unwind-protect
+        (let ((default-directory (file-name-as-directory directory)))
+          (make-directory ".git")
+          (with-temp-file ".gitignore")
+          (dolist (native (if (nucleo-completion--module-ready-p) '(t nil) '(nil)))
+            (cl-letf (((symbol-function 'nucleo-completion--module-ready-p)
+                       (lambda () native)))
+              (should (equal (completion-try-completion
+                              ".git" #'read-file-name-internal nil 4)
+                             '(".git" . 4)))
+              (should (equal (completion-try-completion
+                              ".gi" #'read-file-name-internal nil 3)
+                             '(".gitignore" . 10))))))
+      (delete-directory directory t))))
+
+(ert-deftest nucleo-completion-file-case-only-prefix-test ()
+  "Correct case without extending a file name or replacing an exact spelling."
+  (let ((directory (make-temp-file "nucleo-case-" t))
+        (completion-styles '(nucleo))
+        (completion-category-defaults nil)
+        (completion-category-overrides nil)
+        (completion-ignore-case t)
+        (minibuffer-completing-file-name t))
+    (unwind-protect
+        (let ((default-directory (file-name-as-directory directory)))
+          (with-temp-file "README.md")
+          (with-temp-file "README.md.bak")
+          (dolist (native (if (nucleo-completion--module-ready-p) '(t nil) '(nil)))
+            (cl-letf (((symbol-function 'nucleo-completion--module-ready-p)
+                       (lambda () native)))
+              (should (equal (completion-try-completion
+                              "readme.md" #'read-file-name-internal nil 9)
+                             '("README.md" . 9)))
+              (should (equal (completion-try-completion
+                              "readme." '("README.md" "README.txt") nil 7)
+                             '("README." . 7)))
+              (should (equal (completion-try-completion
+                              "readme.md" '("README.md" "readme.md" "README.md.bak") nil 9)
+                             '("readme.md" . 9)))
+              (should (equal (completion-try-completion
+                              "Readme.md" '("README.md" "readme.md") nil 9)
+                             '("Readme.md" . 9))))))
       (delete-directory directory t))))
 
 (ert-deftest nucleo-completion-exact-ignored-file-test ()
@@ -701,6 +757,10 @@
               (should (equal (completion-try-completion
                               "foo.elc" #'read-file-name-internal nil 7)
                              '("foo.elc" . 7)))
+              (let ((completion-ignore-case t))
+                (should (equal (completion-try-completion
+                                "FOO.ELC" #'read-file-name-internal nil 7)
+                               '("foo.elc" . 7))))
               (should (eq (completion-try-completion
                            "foo.elc" #'read-file-name-internal
                            (lambda (name) (string-suffix-p ".elc" name)) 7)
