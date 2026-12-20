@@ -110,6 +110,12 @@ is the integer marker from CANDIDATES' last cdr, or nil."
         (nconc all base-size)
       all)))
 
+(defun nucleo-completion--directory-completion-p (text table)
+  "Return non-nil when TEXT ends a directory field in file completion.
+The file table can also be called directly outside a minibuffer."
+  (and (or minibuffer-completing-file-name (eq table #'read-file-name-internal))
+       (string-suffix-p "/" text)))
+
 (defun nucleo-completion--native-try-result
     (string point table pred &optional allow-point-only)
   "Return TABLE's native `try-completion' refinement for STRING.
@@ -121,7 +127,10 @@ only moves point after an earlier Nucleo completion changed the
 text."
   (let* ((beforepoint (substring string 0 point))
          (afterpoint (substring string point))
-         (completion (try-completion beforepoint table pred)))
+         ;; A completed directory starts a new field.  Asking the file
+         ;; table again here would also complete its first child.
+         (completion (unless (nucleo-completion--directory-completion-p beforepoint table)
+                       (try-completion beforepoint table pred))))
     (when (stringp completion)
       (let* ((suffix (if (fboundp 'completion--merge-suffix)
                          (completion--merge-suffix completion point afterpoint)
@@ -270,10 +279,17 @@ matches exist."
      ((null plain-candidates) nil)
      ((null (cdr plain-candidates))
       (let* ((candidate (car plain-candidates))
-             (completion (concat prefix candidate suffix))
+             ;; The file table includes the directory separator in the
+             ;; candidate even when it is already just after point.
+             (merge-slash (and (string-prefix-p "/" suffix)
+                               (nucleo-completion--directory-completion-p candidate table)))
+             (completion (concat prefix candidate
+                                 (if merge-slash (substring suffix 1) suffix)))
              (newpoint (+ (length prefix) (length candidate))))
         (nucleo-completion--refine-try-result
-         (if (string= completion string) t (cons completion newpoint))
+         (if (and (not merge-slash) (string= completion string))
+             t
+           (cons completion newpoint))
          string point table pred)))
      (t
       ;; Buffer-specific case pairs can extend the prefix past a native

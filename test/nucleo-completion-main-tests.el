@@ -574,6 +574,34 @@
                        '("fb" "foo-baz" "foobar")
                      '("foobar" "foo-baz" "fb"))))))
 
+(ert-deftest nucleo-completion-try-directory-boundary-test ()
+  "TAB completes one directory and preserves the path after its separator."
+  (let ((directory (make-temp-file "nucleo-directory-" t))
+        (completion-styles '(nucleo))
+        (completion-category-defaults nil)
+        (completion-category-overrides nil)
+        (minibuffer-completing-file-name t)
+        (nucleo-completion-languages nil))
+    (unwind-protect
+        (let ((default-directory (file-name-as-directory directory))
+              (complete (lambda (input pos)
+                          (completion-try-completion input #'read-file-name-internal nil pos))))
+          (make-directory "foobar")
+          (dolist (file '("foobar/baz.txt" "foobar/quux.txt"))
+            ;; A single child exposes unwanted descent.  Two children
+            ;; expose a duplicated slash even when neither can be inserted.
+            (with-temp-file file)
+            (dolist (native (if (nucleo-completion--module-ready-p) '(t nil) '(nil)))
+              (cl-letf (((symbol-function 'nucleo-completion--module-ready-p)
+                         (lambda () native)))
+                (ert-info ((format "Native %S, last file %s" native file))
+                  (should (equal (funcall complete "fo" 2) '("foobar/" . 7)))
+                  (should (equal (funcall complete "fo/" 2) '("foobar/" . 7)))
+                  (should (equal (funcall complete "fb/baz.txt" 2) '("foobar/baz.txt" . 7)))
+                  (should (equal (funcall complete "foobar/baz.txt" 6) '("foobar/baz.txt" . 7)))
+                  (should (equal (funcall complete "foobar/ba" 9) '("foobar/baz.txt" . 14))))))))
+      (delete-directory directory t))))
+
 (ert-deftest nucleo-completion-file-ignored-extensions-test ()
   (let ((completion-styles '(nucleo))
         (completion-category-defaults nil)
