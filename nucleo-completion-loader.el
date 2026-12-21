@@ -124,28 +124,15 @@ Each entry has the form (FILE . MESSAGE).")
             (expand-file-name (concat "bin/" triple) nucleo-completion--directory))
           (nucleo-completion--platform-triples)))
 
-(defun nucleo-completion--required-module-release-tag ()
-  "Return the GitHub Release tag matching this package's module version."
-  (if (string-prefix-p "v" nucleo-completion-required-module-version)
-      nucleo-completion-required-module-version
-    (concat "v" nucleo-completion-required-module-version)))
-
-(defun nucleo-completion--module-latest-release-p ()
-  "Return non-nil when the installer should use GitHub's latest release URL."
-  (eq nucleo-completion-module-release-tag 'latest))
-
-(defun nucleo-completion--configured-module-release-tag ()
-  "Return the concrete GitHub Release tag selected for module install."
-  (if (and (stringp nucleo-completion-module-release-tag)
-           (not (string-empty-p nucleo-completion-module-release-tag)))
-      nucleo-completion-module-release-tag
-    (nucleo-completion--required-module-release-tag)))
-
-(defun nucleo-completion--module-release-directory-name ()
-  "Return the local directory name for the configured module release."
-  (if (nucleo-completion--module-latest-release-p)
-      "latest"
-    (nucleo-completion--configured-module-release-tag)))
+(defun nucleo-completion--module-release-tag ()
+  "Return the symbol `latest' or a concrete release tag string."
+  (let ((tag nucleo-completion-module-release-tag)
+        (version nucleo-completion-required-module-version))
+    (cond
+     ((eq tag 'latest) 'latest)
+     ((and (stringp tag) (not (string-empty-p tag))) tag)
+     ((string-prefix-p "v" version) version)
+     (t (concat "v" version)))))
 
 (defun nucleo-completion--module-install-triple ()
   "Return the current platform triple supported by release assets."
@@ -159,7 +146,7 @@ Each entry has the form (FILE . MESSAGE).")
   (file-name-as-directory
    (expand-file-name
     (file-name-concat nucleo-completion-module-directory
-                      (nucleo-completion--module-release-directory-name)
+                      (format "%s" (nucleo-completion--module-release-tag))
                       triple))))
 
 (defun nucleo-completion--development-module-directories ()

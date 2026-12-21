@@ -31,12 +31,12 @@
 
 (defun nucleo-completion--module-release-base-url ()
   "Return the GitHub Release download base URL."
-  (format "https://github.com/%s/releases/%s"
-          nucleo-completion-module-release-repository
-          (if (nucleo-completion--module-latest-release-p)
-              "latest/download"
-            (concat "download/"
-                    (nucleo-completion--configured-module-release-tag)))))
+  (let ((tag (nucleo-completion--module-release-tag)))
+    (format "https://github.com/%s/releases/%s"
+            nucleo-completion-module-release-repository
+            (if (eq tag 'latest)
+                "latest/download"
+              (concat "download/" tag)))))
 
 (defun nucleo-completion--module-asset-url (triple &optional checksum)
   "Return the GitHub Release URL for TRIPLE.

@@ -23,6 +23,13 @@
              (nucleo-completion--module-asset-url
               "x86_64-unknown-linux-gnu")
              "https://github.com/example/repo/releases/latest/download/nucleo-completion-module-x86_64-unknown-linux-gnu.so")))
+  (let ((system-type 'gnu/linux)
+        (nucleo-completion-module-release-repository "example/repo")
+        (nucleo-completion-module-release-tag "latest"))
+    (should (equal
+             (nucleo-completion--module-asset-url
+              "x86_64-unknown-linux-gnu")
+             "https://github.com/example/repo/releases/download/latest/nucleo-completion-module-x86_64-unknown-linux-gnu.so")))
   (let ((system-type 'darwin)
         (nucleo-completion-module-release-repository "example/repo")
         (nucleo-completion-module-release-tag "v1.2.3"))
