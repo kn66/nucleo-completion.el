@@ -334,9 +334,7 @@
     (dolist (example '(("foo" "foo !bar1" "foo !bar2")
                        ("foo" "foo ^bar1" "foo ^bar2")
                        ("a" "afoo$1" "afoo$2")
-                       ("a" "^abc1" "^abc2")
-                       ("し" "しらは\u3099" "しらは\u309a")
-                       ("foo" "fooは\u3099.txt" "fooは\u309a.txt")))
+                       ("a" "^abc1" "^abc2")))
       (pcase-let* ((`(,query . ,table) example)
                    (point (length query))
                    (before (completion-all-completions query table nil point))
@@ -348,6 +346,29 @@
     ;; An interior dollar sign does not start a suffix constraint.
     (should (equal (completion-try-completion "foo" '("foo$bar1" "foo$bar2") nil 3)
                    '("foo$bar" . 7)))))
+
+(ert-deftest nucleo-completion-try-combining-mark-common-prefix-test ()
+  "TAB keeps a base and its combining mark together, even before a shared suffix."
+  (let ((completion-styles '(nucleo))
+        (completion-flex-nospace nil))
+    (dolist (native (if (nucleo-completion--module-ready-p) '(t nil) '(nil)))
+      (cl-letf (((symbol-function 'nucleo-completion--module-ready-p)
+                 (lambda () native)))
+        (pcase-dolist (`(,query ,table ,expected)
+                       '(("し" ("しらは\u3099" "しらは\u309a") ("し" . 1))
+                         ("foo" ("fooは\u3099.txt" "fooは\u309a.txt") ("foo" . 3))
+                         ("foo" ("xfooは\u3099.txt" "yfooは\u309a.txt") ("foo" . 3))
+                         ("c" ("cafe\u0301.txt" "cafe\u0300.txt") ("c" . 1))
+                         ("foo" ("x" "fooは\u30991" "fooは\u30992") ("fooは\u3099" . 5))))
+          (ert-info ((format "Native %S, candidates %S" native table))
+            (let* ((point (length query))
+                   (before (completion-all-completions query table nil point))
+                   (result (completion-try-completion query table nil point)))
+              (should (equal result expected))
+              (should (= (length before) 2))
+              (should (equal (completion-all-completions
+                              (car result) table nil (cdr result))
+                             before)))))))))
 
 (ert-deftest nucleo-completion-try-native-case-prefix-test ()
   "Buffer-local case pairs must not narrow native matches after TAB."

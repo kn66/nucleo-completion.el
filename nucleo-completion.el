@@ -209,6 +209,13 @@ restricts intermediate path components to directories."
   "Return distinct insertion strings without modifying ranked CANDIDATES."
   (delete-dups (mapcar #'substring-no-properties candidates)))
 
+(defun nucleo-completion--combining-mark-at-p (candidate index)
+  "Return non-nil if CANDIDATE has a Unicode combining mark at INDEX."
+  (and (< index (length candidate))
+       (> (aref candidate index) 127)
+       (memq (get-char-code-property (aref candidate index) 'general-category)
+             '(Mn Mc Me))))
+
 (defun nucleo-completion--common-prefix-matches-p
     (common pattern candidates allow-native-scan)
   "Check COMMON against PATTERN and as the next query for CANDIDATES.
@@ -224,12 +231,8 @@ ALLOW-NATIVE-SCAN is nil during interrupted completion and Lisp fallback."
                            common))
       nil)
      ;; Emacs can end a prefix between a kana and its voicing mark.
-     ((cl-loop for candidate in candidates
-               thereis (and (> (length candidate) end)
-                            (let ((next (aref candidate end)))
-                              (and (> next 127)
-                                   (memq (get-char-code-property next 'general-category)
-                                         '(Mn Mc Me))))))
+     ((cl-some (lambda (candidate) (nucleo-completion--combining-mark-at-p candidate end))
+               candidates)
       nil)
      ;; An operator or normalization on either side needs the same matcher
      ;; as the original scan.  Never restart it after an interruption.
@@ -420,6 +423,24 @@ Return (BASE-SIZE CANDIDATES TOP-INFO FULL-SCORES)."
         (nucleo-completion--reset-completion-state))
       (cons base-size bundle))))
 
+(defun nucleo-completion--flex-splits-mark-p (text start point candidates)
+  "Check whether Flex left POINT before a mark in CANDIDATES.
+The field in TEXT starts at START.  Flex can omit intervening text
+and append a shared suffix, so POINT need not be a candidate offset."
+  (let ((case-fold-search completion-ignore-case)
+        (before (substring text start point))
+        (boundary (rx (literal (substring text (1- point) point)) (not ascii))))
+    (cl-loop for row in candidates
+             for candidate = (or (get-text-property 0 'completion--unquoted row) row)
+             thereis
+             (cl-loop with pos = (1- (length before))
+                      while (and (< pos (length candidate))
+                                 (setq pos (string-match-p boundary candidate pos)))
+                      do (setq pos (1+ pos))
+                      thereis (and (nucleo-completion--combining-mark-at-p candidate pos)
+                                   (nucleo-completion--subsequence-p
+                                    before (substring candidate 0 pos)))))))
+
 (defun nucleo-completion--try-completion-1 (string table pred point)
   "Implement `nucleo-completion-try-completion' for STRING.
 TABLE, PRED, and POINT follow `completion-try-completion' semantics."
@@ -446,6 +467,7 @@ TABLE, PRED, and POINT follow `completion-try-completion' semantics."
       (let* ((nucleo-completion--pass-cache (nucleo-completion--make-pass-cache pattern))
              (module-p (nucleo-completion--native-matcher-p))
              (expanded (nucleo-completion--expanded-regexp-p pattern))
+             flex-candidates
              (flex-result
               ;; Flex treats separators literally and can insert a space
               ;; even when the next query would reject it.
@@ -454,14 +476,21 @@ TABLE, PRED, and POINT follow `completion-try-completion' semantics."
                           (string-match-p "[[:space:]]" pattern))
                 ;; Long terms can exceed Emacs's regexp size limit.
                 (ignore-error invalid-regexp
-                  (completion-flex-try-completion string table pred point)))))
-        ;; Flex may split an emoji at point and append a shared suffix.
-        ;; Recover the matching rows before deciding the insertion boundary.
+                  (completion-flex-try-completion
+                   string
+                   (lambda (input predicate action)
+                     (let ((rows (complete-with-action action table input predicate)))
+                       (when (eq action t) (setq flex-candidates rows))
+                       rows))
+                   pred point)))))
         (if (and flex-result
                  (not (and (consp flex-result)
                            (> (cdr flex-result) (length prefix))
-                           (nucleo-completion--possible-emoji-prefix-p
-                            (car flex-result) (cdr flex-result)))))
+                           (or (nucleo-completion--possible-emoji-prefix-p
+                                (car flex-result) (cdr flex-result))
+                               (nucleo-completion--flex-splits-mark-p
+                                (car flex-result) (length prefix) (cdr flex-result)
+                                flex-candidates)))))
             (progn
               (nucleo-completion--reset-completion-state t)
               (nucleo-completion--refine-try-result flex-result string point table pred))
