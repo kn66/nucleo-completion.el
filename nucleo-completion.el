@@ -451,8 +451,7 @@ TABLE, PRED, and POINT follow `completion-try-completion' semantics."
       (nucleo-completion--reset-completion-state))
      ((string-empty-p pattern)
       (nucleo-completion--reset-completion-state)
-      ;; Flex can choose a case variant before the first character is typed.
-      (if (and completion-ignore-case (nucleo-completion--file-completion-p table))
+      (if (nucleo-completion--file-completion-p table)
           (let ((candidates (car (nucleo-completion--initial-completion-data
                                   prefix table pred))))
             (nucleo-completion--try-result

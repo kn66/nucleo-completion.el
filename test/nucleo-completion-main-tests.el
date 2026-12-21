@@ -854,6 +854,24 @@
                              '(".gitignore" . 10))))))
       (delete-directory directory t))))
 
+(ert-deftest nucleo-completion-empty-file-field-common-prefix-test ()
+  "TAB after a slash inserts the common prefix of the directory's files."
+  (let ((directory (make-temp-file "nucleo-empty-prefix-" t))
+        (completion-styles '(nucleo))
+        (completion-category-defaults nil)
+        (completion-category-overrides nil)
+        (minibuffer-completing-file-name t))
+    (unwind-protect
+        (let ((default-directory (file-name-as-directory directory)))
+          (make-directory "dir")
+          (with-temp-file "dir/report-A")
+          (with-temp-file "dir/report-B")
+          (dolist (completion-ignore-case '(nil t))
+            (should (equal (completion-try-completion
+                            "dir/" #'read-file-name-internal nil 4)
+                           '("dir/report-" . 11)))))
+      (delete-directory directory t))))
+
 (ert-deftest nucleo-completion-empty-file-field-case-test ()
   "TAB after a slash may insert a unique child but not an arbitrary spelling."
   (let ((directory (make-temp-file "nucleo-empty-field-" t))
