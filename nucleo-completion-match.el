@@ -57,9 +57,6 @@ expanders run through the Emacs regexp engine."
                              (setq next (aref equivalents next)))
                            (apply #'string members)))))
 
-(defvar nucleo-completion--verified-mixed-terms nil
-  "Terms already checked by Nucleo before the final expansion scan.")
-
 (defun nucleo-completion--mixed-pattern-groups (terms compiled-only)
   "Build native alternatives for TERMS without losing Nucleo syntax.
 When COMPILED-ONLY is non-nil, return nil for string regexps that
@@ -85,22 +82,19 @@ Reuse the same expansion objects so Rust can cache their results."
         (when (and matchers (or (not compiled-only) (cl-every #'user-ptrp matchers)))
           (append (nreverse groups) (list matchers)))))))
 
-(defun nucleo-completion--regexp-only-regexp-groups (needle &optional fuzzy-matcher)
+(defun nucleo-completion--regexp-only-regexp-groups (needle fuzzy-matcher)
   "Return match groups for NEEDLE that require an expansion match.
 Each term can match fuzzily or through an expansion.  The module
 has already scored purely fuzzy matches, so require a candidate
 to also match at least one expansion.  FUZZY-MATCHER converts a
-term to a matcher for the target scan.  The native case-sensitive
-scan accepts a fuzzy regexp by default."
-  (let* ((fuzzy-matcher (or fuzzy-matcher #'nucleo-completion--term-fuzzy-regexp))
-         (terms (nucleo-completion--terms needle))
+term to a matcher for the target scan, or is nil after per-term verification."
+  (let* ((terms (nucleo-completion--terms needle))
          (expansions (mapcar #'nucleo-completion--regexp-function-regexps terms))
          (expanded (delq nil (copy-sequence expansions)))
          (multiple-expanded (cdr expanded)))
     ;; After the per-term scan only the expansion requirement remains.
     ;; Rechecking with subsequences here would lose normalized matches.
-    (if (and nucleo-completion--verified-mixed-terms
-             (equal terms nucleo-completion--verified-mixed-terms))
+    (if (null fuzzy-matcher)
         (list (apply #'append expanded))
       (append (when multiple-expanded
                 (list (apply #'append expanded)))
@@ -111,15 +105,16 @@ scan accepts a fuzzy regexp by default."
                                    alternatives)))
                          terms expansions)))))
 
-(defun nucleo-completion--native-regexp-groups (needle)
-  "Return groups for the native scan of NEEDLE with the current case settings."
-  (if completion-ignore-case
-      (let ((equivalents (char-table-extra-slot (current-case-table) 2)))
-        (when (char-table-p equivalents)
-          (nucleo-completion--regexp-only-regexp-groups
-           needle (lambda (term)
-                    (nucleo-completion--folded-fuzzy term equivalents)))))
-    (nucleo-completion--regexp-only-regexp-groups needle)))
+(defun nucleo-completion--native-regexp-groups (needle &optional verified)
+  "Build native groups for NEEDLE, omitting fuzzy checks when VERIFIED."
+  (let ((equivalents (and completion-ignore-case
+                          (char-table-extra-slot (current-case-table) 2))))
+    (when (or (not completion-ignore-case) (char-table-p equivalents))
+      (nucleo-completion--regexp-only-regexp-groups
+       needle (unless verified
+                (if equivalents
+                    (lambda (term) (nucleo-completion--folded-fuzzy term equivalents))
+                  #'nucleo-completion--term-fuzzy-regexp))))))
 
 (defun nucleo-completion--regexp-match-p (regexp-groups candidate)
   "Return non-nil if CANDIDATE matches REGEXP-GROUPS."
@@ -142,13 +137,14 @@ scan accepts a fuzzy regexp by default."
              collect candidate)))
 
 (defun nucleo-completion--regexp-only-candidates
-    (needle scorable module-candidates)
-  "Rank SCORABLE matches for NEEDLE expansions absent from MODULE-CANDIDATES."
+    (needle scorable module-candidates &optional verified)
+  "Rank SCORABLE matches for NEEDLE expansions absent from MODULE-CANDIDATES.
+VERIFIED means every candidate already matched all individual terms."
   (when (< (length module-candidates) (length scorable))
     (let ((seen (make-hash-table :test #'equal))
           (case-fold-search completion-ignore-case)
           (groups (nucleo-completion--regexp-only-regexp-groups
-                   needle (lambda (term) (cons 'subsequence term)))))
+                   needle (unless verified (lambda (term) (cons 'subsequence term))))))
       (dolist (candidate module-candidates)
         (puthash candidate t seen))
       (nucleo-completion--order-regexp-only-language-matches

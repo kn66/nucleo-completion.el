@@ -31,9 +31,13 @@ Nucleo matches the first character of each grapheme."
                 always (and start (or (zerop start)
                                       (< (aref candidate (1- start)) 128))))))
 
-(defun nucleo-completion--mixed-term-candidates (terms candidates)
+(defconst nucleo-completion--native-regexp-minimum-candidates 4096
+  "Minimum table size worth compiling string regexps for a native scan.")
+
+(defun nucleo-completion--mixed-term-candidates (terms candidates use-native-regexp)
   "Keep CANDIDATES matching every term in TERMS, in source order.
 A language match can supply one term while Nucleo normalizes another.
+USE-NATIVE-REGEXP follows the original table size even as matches narrow.
 Skip terms that cannot narrow the list.  The final full-pattern scan
 still uses all terms for ranking and highlighting."
   (let ((nucleo-completion-sort-ties-by-length nil)
@@ -48,7 +52,9 @@ still uses all terms for ranking and highlighting."
                                  (not (nucleo-completion--pattern-constraint-p term))))
                  (expanded (nucleo-completion--regexp-function-regexps term))
                  (hits (car (nucleo-completion--module-completion-results
-                             "" term candidates expanded 0 nil))))
+                             "" term candidates (and expanded 'expand) 0 nil
+                             (and expanded use-native-regexp
+                                  (nucleo-completion--native-regexp-groups term))))))
             (clrhash matches)
             (dolist (hit hits)
               (puthash hit t matches))
@@ -67,8 +73,8 @@ still uses all terms for ranking and highlighting."
             highlight-limit need-full-scores)
   "Return filtered completion data for NEEDLE and ALL.
 PREFIX is used to interpret minibuffer history entries.  MODULE-P
-selects the Rust module path.  EXPANDED-REGEXP-P, HIGHLIGHT-LIMIT,
-and NEED-FULL-SCORES are passed through when the module path is used.
+selects the Rust module path.  EXPANDED-REGEXP-P enables additional
+matchers.  HIGHLIGHT-LIMIT and NEED-FULL-SCORES select display data.
 Return a (CANDIDATES TOP-INFO FULL-SCORES) bundle."
   (cond
    ((or (null all) (string= needle ""))
@@ -83,20 +89,27 @@ Return a (CANDIDATES TOP-INFO FULL-SCORES) bundle."
                            (cl-some (lambda (candidate)
                                       (string-match-p "[^[:ascii:]]" candidate))
                                     all))))
-           ;; Choose the scan once, before the first term narrows the table.
-           (threshold nucleo-completion--native-regexp-minimum-candidates)
-           (nucleo-completion--native-regexp-minimum-candidates
-            (if (and mixed (length> all (1- threshold))) 1 threshold))
-           (native (and mixed
-                        (nucleo-completion--module-completion-results
-                         prefix needle all expanded-regexp-p highlight-limit
-                         need-full-scores terms))))
-      (if (consp native)
-          native
-        (let ((matches (if mixed (nucleo-completion--mixed-term-candidates terms all) all))
-              (nucleo-completion--verified-mixed-terms (and mixed terms)))
+           (built-in (and expanded-regexp-p nucleo-completion-languages
+                          (null nucleo-completion-regexp-functions)))
+           (use-native-regexp
+            (and built-in
+                 (length> all (1- nucleo-completion--native-regexp-minimum-candidates))))
+           (mixed-groups (and mixed built-in
+                              (nucleo-completion--mixed-pattern-groups
+                               terms (not use-native-regexp)))))
+      (if (not mixed)
           (nucleo-completion--module-completion-results
-           prefix needle matches expanded-regexp-p highlight-limit need-full-scores)))))
+           prefix needle all (and expanded-regexp-p 'expand) highlight-limit need-full-scores
+           (and use-native-regexp (nucleo-completion--native-regexp-groups needle)))
+        (or (and mixed-groups
+                 (nucleo-completion--module-completion-results
+                  prefix needle all 'mixed highlight-limit need-full-scores mixed-groups))
+            (let ((matches (nucleo-completion--mixed-term-candidates
+                            terms all use-native-regexp)))
+              (nucleo-completion--module-completion-results
+               prefix needle matches 'verified highlight-limit need-full-scores
+               (and use-native-regexp matches
+                    (nucleo-completion--native-regexp-groups needle t))))))))
    (t
     ;; Without native scores every match is tied.
     (list (nucleo-completion--fallback-sort

@@ -122,6 +122,28 @@
       (should (equal (completion-all-completions query table nil (length query))
                      '("検索café"))))))
 
+(ert-deftest nucleo-completion-mixed-retry-retains-scan-threshold-test ()
+  "A selective first term must not switch the remaining scans to Lisp."
+  (skip-unless (nucleo-completion--module-ready-p))
+  (let ((nucleo-completion-languages '(japanese))
+        (nucleo-completion--native-regexp-minimum-candidates 3)
+        (scan (symbol-function 'nucleo-completion-scan))
+        (query "cafe kensaku")
+        (table '("検索café" "other" "unrelated"))
+        grouped-retries)
+    (cl-letf (((symbol-function 'nucleo-completion-scan)
+               (lambda (pattern rows &rest args)
+                 (let ((groups (nth 6 args)))
+                   (if (and (equal pattern query) (eq rows table) groups)
+                       'nucleo-completion-unsupported-regexp
+                     (when (and groups (equal rows '("検索café")))
+                       (push pattern grouped-retries))
+                     (apply scan pattern rows args))))))
+      (should (equal (car (nucleo-completion--filter-completions
+                           "" query table t t 0 nil))
+                     '("検索café")))
+      (should (equal (nreverse grouped-retries) (list "kensaku" query))))))
+
 (ert-deftest nucleo-completion-mixed-common-term-test ()
   "A shared extension must not change reading matches or their order."
   (skip-unless (and (nucleo-completion--module-ready-p)

@@ -39,10 +39,6 @@ regularly returns non-Unicode candidates."
   :type 'boolean
   :group 'nucleo-completion)
 
-(defconst nucleo-completion--native-regexp-minimum-candidates 4096
-  "Minimum candidate count for the native regexp scan.
-Compiling the regexps costs more than the Lisp scan for small lists.")
-
 (defconst nucleo-completion--interrupted-sentinel
   'nucleo-completion-interrupted
   "Marker used by the Rust module when scoring was interrupted.")
@@ -175,49 +171,36 @@ Decline GROUPS if removing a marker could create a false regexp match."
   (eq (nucleo-completion--bundle-candidates bundle)
       nucleo-completion--interrupted-sentinel))
 
-(defun nucleo-completion--language-scan-groups (needle candidates &optional mixed-terms)
-  "Return built-in expansion groups for a native scan of NEEDLE over CANDIDATES.
-Small tables only benefit from checking MIXED-TERMS together when
-the language matchers are already compiled."
-  (when (and nucleo-completion-languages (null nucleo-completion-regexp-functions))
-    (let ((large (length> candidates
-                          (1- nucleo-completion--native-regexp-minimum-candidates))))
-      (cond
-       (mixed-terms (nucleo-completion--mixed-pattern-groups mixed-terms (not large)))
-       (large (nucleo-completion--native-regexp-groups needle))))))
-
 (defun nucleo-completion--module-completion-results
-    (prefix needle all expanded-regexp-p highlight-limit full-scores
-            &optional mixed-terms)
-  "Search ALL for NEEDLE with history under PREFIX.
-EXPANDED-REGEXP-P enables language matches.  HIGHLIGHT-LIMIT and
-FULL-SCORES select display data.  Return nil when MIXED-TERMS
-require per-term filtering in Lisp."
-  (let* ((groups (and expanded-regexp-p
-                      (nucleo-completion--language-scan-groups needle all mixed-terms)))
-         (extra-info (and (> highlight-limit 0) nucleo-completion-highlight-score-bands
-                          (not full-scores))))
-    (when (or groups (not mixed-terms))
-      (let* ((table (and (cdr all) (nucleo-completion--history-rank-table prefix)))
-             (ranks (nucleo-completion--history-ranking table all))
-             (bundle (nucleo-completion--module-results
-                      needle all completion-ignore-case highlight-limit
-                      full-scores ranks groups extra-info)))
-        (when (and groups (not mixed-terms)
-                   (eq bundle 'nucleo-completion-unsupported-regexp))
-          (setq groups nil
-                bundle (nucleo-completion--module-results
-                        needle all completion-ignore-case highlight-limit full-scores ranks)))
-        (cond
-         ((eq bundle 'nucleo-completion-unsupported-regexp) nil)
-         ((nucleo-completion--bundle-interrupted-p bundle)
-          (throw 'nucleo-completion-interrupted nucleo-completion--interrupted-sentinel))
-         ((and expanded-regexp-p (not groups))
-          (nucleo-completion--merge-regexp-only-matches
-           bundle (nucleo-completion--regexp-only-candidates
-                   needle all (nucleo-completion--bundle-candidates bundle))
-           extra-info))
-         (t bundle))))))
+    (prefix needle all expansion highlight-limit full-scores &optional groups)
+  "Search ALL for NEEDLE with history under PREFIX and optional native GROUPS.
+EXPANSION is nil for fuzzy matching or `expand' to include language matches.
+A `mixed' scan returns nil on rejection so the caller can check each term.
+After that check, `verified' needs only an expansion hit for fuzzy misses.
+HIGHLIGHT-LIMIT and FULL-SCORES select display data."
+  (let* ((extra-info (and (> highlight-limit 0) nucleo-completion-highlight-score-bands
+                          (not full-scores)))
+         (table (and (cdr all) (nucleo-completion--history-rank-table prefix)))
+         (ranks (nucleo-completion--history-ranking table all))
+         (bundle (nucleo-completion--module-results
+                  needle all completion-ignore-case highlight-limit
+                  full-scores ranks groups extra-info)))
+    (when (and groups (not (eq expansion 'mixed))
+               (eq bundle 'nucleo-completion-unsupported-regexp))
+      (setq groups nil
+            bundle (nucleo-completion--module-results
+                    needle all completion-ignore-case highlight-limit full-scores ranks)))
+    (cond
+     ((eq bundle 'nucleo-completion-unsupported-regexp) nil)
+     ((nucleo-completion--bundle-interrupted-p bundle)
+      (throw 'nucleo-completion-interrupted nucleo-completion--interrupted-sentinel))
+     ((and expansion (not groups))
+      (nucleo-completion--merge-regexp-only-matches
+       bundle (nucleo-completion--regexp-only-candidates
+               needle all (nucleo-completion--bundle-candidates bundle)
+               (eq expansion 'verified))
+       extra-info))
+     (t bundle))))
 
 (provide 'nucleo-completion-native)
 ;;; nucleo-completion-native.el ends here

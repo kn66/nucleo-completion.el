@@ -2,11 +2,6 @@
 
 (require 'nucleo-completion-test-helper)
 
-(defun nucleo-completion-tests--lisp-merge (&rest args)
-  "Run the fuzzy scan and merge language matches in Lisp."
-  (cl-letf (((symbol-function 'nucleo-completion--language-scan-groups) #'ignore))
-    (apply #'nucleo-completion--module-completion-results args)))
-
 (defun nucleo-completion-tests--numbered-a-candidates (count)
   "Return COUNT candidates that all match the pattern \"a\"."
   (cl-loop for i below count
@@ -681,15 +676,14 @@
 
 (ert-deftest nucleo-completion-native-regexp-groups-empty-test ()
   "A successful scan with no extra matches must not repeat the Lisp scan."
-  (cl-letf (((symbol-function 'nucleo-completion--language-scan-groups) (lambda (&rest _) '(("日本"))))
-            ((symbol-function 'nucleo-completion-scan)
+  (cl-letf (((symbol-function 'nucleo-completion-scan)
              (lambda (&rest args)
                (should (equal (nth 8 args) '(("日本"))))
                '(("nihon") nil nil (0 . 1))))
             ((symbol-function 'nucleo-completion--regexp-only-candidates)
              (lambda (&rest _) (ert-fail "Unexpected Lisp scan"))))
     (should (equal (nucleo-completion--module-completion-results
-                    "" "nihon" '("nihon" "other") t 0 nil)
+                    "" "nihon" '("nihon" "other") 'expand 0 nil '(("日本")))
                    '(("nihon") nil nil)))))
 
 (ert-deftest nucleo-completion-native-regexp-groups-scrub-test ()
@@ -757,10 +751,10 @@
             (dolist (limit '(0 1 5))
               (let* ((nucleo-completion-regexp-only-match-priority priority)
                      (nucleo-completion-highlight-score-bands bands)
-                     (lisp (nucleo-completion-tests--lisp-merge
-                              "/tmp/" "nihon" all t limit scores))
-                     (native (nucleo-completion--module-completion-results
-                              "/tmp/" "nihon" all t limit scores)))
+                     (lisp (nucleo-completion--module-completion-results
+                            "/tmp/" "nihon" all 'expand limit scores))
+                     (native (nucleo-completion--filter-completions
+                              "/tmp/" "nihon" all t t limit scores)))
                 (should (nucleo-completion-tests--equal-with-properties lisp native))
                 (unless bands
                   (should (memq first (car native)))
@@ -783,10 +777,10 @@
                     (nucleo-completion-highlight-score-bands bands))
                 (should
                  (nucleo-completion-tests--equal-with-properties
-                  (nucleo-completion-tests--lisp-merge
-                   "" "nihon" all t limit scores)
                   (nucleo-completion--module-completion-results
-                   "" "nihon" all t limit scores)))))))))))
+                   "" "nihon" all 'expand limit scores)
+                  (nucleo-completion--filter-completions
+                   "" "nihon" all t t limit scores)))))))))))
 
 (ert-deftest nucleo-completion-native-scan-merged-score-order-test ()
   "Promoted language hits share the best score and keep their own metadata."
@@ -802,8 +796,8 @@
          (table (list "nihon-a" extra "nihon-b")))
     (dolist (nucleo-completion-highlight-score-bands '(nil t))
       (pcase-let ((`(,all ,top ,scores)
-                   (nucleo-completion--module-completion-results
-                    "" "nihon" table t 1 t)))
+                   (nucleo-completion--filter-completions
+                    "" "nihon" table t t 1 t)))
         (should (equal all '("日本" "nihon-b" "nihon-a")))
         (should (equal (mapcar #'car top) '("nihon-b")))
         (should (= (length scores) 3))
@@ -858,7 +852,7 @@
         (calls nil))
     (cl-letf (((symbol-function 'nucleo-completion--module-ready-p) (lambda () t))
               ((symbol-function 'nucleo-completion--history-rank-table) (lambda (_) nil))
-              ((symbol-function 'nucleo-completion--regexp-only-regexp-groups)
+              ((symbol-function 'nucleo-completion--native-regexp-groups)
                (lambda (_) '(("日本"))))
               ((symbol-function 'nucleo-completion-scan)
                (lambda (&rest args)
@@ -867,8 +861,8 @@
                    (list '("ab") nil nil))))
               ((symbol-function 'nucleo-completion--regexp-only-candidates)
                (lambda (&rest _) '("日本"))))
-      (should (equal (car (nucleo-completion--module-completion-results
-                           "" "ab" '("ab" "日本") t 0 nil))
+      (should (equal (car (nucleo-completion--filter-completions
+                           "" "ab" '("ab" "日本") t t 0 nil))
                      '("日本" "ab")))
       (should (equal (nreverse calls) '((("日本")) nil))))))
 

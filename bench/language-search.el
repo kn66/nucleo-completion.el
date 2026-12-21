@@ -55,7 +55,7 @@
         (dolist (languages '(nil (japanese) (chinese)))
           (let ((nucleo-completion-languages languages))
             (princ (format "%d candidates; %s; %S; Lisp: " count query languages))
-            (cl-letf (((symbol-function 'nucleo-completion--language-scan-groups) #'ignore))
+            (cl-letf (((symbol-function 'nucleo-completion--native-regexp-groups) #'ignore))
               (nucleo-benchmark--search query candidates))
             (princ "; native: ")
             (nucleo-benchmark--search query candidates)
