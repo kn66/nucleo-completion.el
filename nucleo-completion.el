@@ -216,6 +216,11 @@ restricts intermediate path components to directories."
        (memq (get-char-code-property (aref candidate index) 'general-category)
              '(Mn Mc Me))))
 
+(defconst nucleo-completion--operator-regexp
+  (rx (or (seq (or bos " ") (any "!^'"))
+          (seq "$" (or eos " "))))
+  "Operators that can change the meaning of text inserted by TAB.")
+
 (defun nucleo-completion--common-prefix-matches-p
     (common pattern candidates allow-native-scan)
   "Check COMMON against PATTERN and as the next query for CANDIDATES.
@@ -225,11 +230,7 @@ ALLOW-NATIVE-SCAN is nil during interrupted completion and Lisp fallback."
     (cond
      ((nucleo-completion--flex-nospace-p common) nil)
      ;; TAB inserts literal text, but the next scan would parse operators.
-     ((and native
-           (string-match-p (rx (or (seq (or bos " ") (any "!^'"))
-                                   (seq "$" (or eos " "))))
-                           common))
-      nil)
+     ((and native (string-match-p nucleo-completion--operator-regexp common)) nil)
      ;; Emacs can end a prefix between a kana and its voicing mark.
      ((cl-some (lambda (candidate) (nucleo-completion--combining-mark-at-p candidate end))
                candidates)
@@ -363,9 +364,17 @@ matches exist."
             (+ (length prefix) (length exact) (if (string-prefix-p "/" suffix) 1 0))))
      ((null plain-candidates) nil)
      ((null (cdr plain-candidates))
-      (nucleo-completion--refine-try-result
-       (nucleo-completion--insert-field prefix (car plain-candidates) suffix table string)
-       string point table pred))
+      (let* ((name (car plain-candidates))
+             (result (nucleo-completion--refine-try-result
+                      (nucleo-completion--insert-field prefix name suffix table string)
+                      string point table pred)))
+        ;; Emacs strips text properties when inserting the completion.
+        (when (and module-p nucleo-completion--saved-result (consp result)
+                   (string-match-p nucleo-completion--operator-regexp name)
+                   (equal (car result) (concat prefix name suffix)))
+          (setf (nucleo-completion--result-literal-insertion
+                 nucleo-completion--saved-result) (cons this-command name)))
+        result))
      (t
       ;; Buffer-specific case pairs can extend the prefix past a native
       ;; mismatch.  The table can extend it again during refinement, so
@@ -412,14 +421,28 @@ Return (BASE-SIZE CANDIDATES TOP-INFO FULL-SCORES)."
                (`(,all . ,base-size)
                 (nucleo-completion--initial-completion-data prefix table pred)))
     (nucleo-completion--invalidate-changed-prefix prefix)
-    (let* ((bundle (nucleo-completion--filter-completions
-                    prefix pattern all module-p expanded-regexp-p
-                    (or highlight-limit 0) need-full-scores))
+    (let* ((previous nucleo-completion--saved-result)
+           (inserted (and previous (nucleo-completion--result-literal-insertion previous)))
+           ;; A user can erase and retype the same text between two TABs.
+           ;; For a repeat, use the live row so table edits and PRED still apply.
+           (literal (and inserted (eq last-command (car inserted))
+                         (equal pattern (cdr inserted))
+                         (nucleo-completion--completion-context-matches-p
+                          (nucleo-completion--result-context previous)
+                          table pred completion-regexp-list
+                          (nucleo-completion--context-settings context))
+                         (car (member pattern all))))
+           (bundle (if literal
+                       (list (list literal) nil nil)
+                     (nucleo-completion--filter-completions
+                      prefix pattern all module-p expanded-regexp-p
+                      (or highlight-limit 0) need-full-scores)))
            (matches (nucleo-completion--bundle-candidates bundle)))
       (if matches
           (nucleo-completion--record-current-result
            prefix pattern matches context base-size
-           (nucleo-completion--bundle-top-info bundle))
+           (nucleo-completion--bundle-top-info bundle)
+           (and literal inserted))
         (nucleo-completion--reset-completion-state))
       (cons base-size bundle))))
 
@@ -472,7 +495,7 @@ TABLE, PRED, and POINT follow `completion-try-completion' semantics."
               ;; even when the next query would reject it.
               (unless (or module-p expanded (bound-and-true-p completion-flex-nospace)
                           (nucleo-completion--check-file-spelling-p pattern table prefix suffix)
-                          (string-match-p "[[:space:]]" pattern))
+                          (nucleo-completion--contains-whitespace-p pattern))
                 ;; Long terms can exceed Emacs's regexp size limit.
                 (ignore-error invalid-regexp
                   (completion-flex-try-completion

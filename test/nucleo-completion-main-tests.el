@@ -2,6 +2,51 @@
 
 (require 'nucleo-completion-test-helper)
 
+(ert-deftest nucleo-completion-operator-repeat-tab-test ()
+  "A name inserted by TAB must not become a new operator query."
+  (skip-unless (nucleo-completion--module-ready-p))
+  (let ((completion-styles '(nucleo))
+        (this-command 'completion-at-point)
+        (last-command 'completion-at-point))
+    (dolist (name '("!foo" "^foo" "foo$" "a !foo"))
+      (let* ((table (list name "bar"))
+             (first (completion-try-completion "fo" table nil 2))
+             ;; Emacs normally removes text properties on insertion.
+             (input (substring-no-properties (car first)))
+             (pos (cdr first)))
+        (should (equal first (cons name (length name))))
+        (should (eq t (completion-try-completion input table nil pos)))
+        (should (equal (completion-all-completions input table nil pos)
+                       (list name)))
+        (should (eq t (completion-try-completion input table nil pos)))))))
+
+(ert-deftest nucleo-completion-retyped-operator-test ()
+  "Typing the same name again starts a new query even without live completion."
+  (skip-unless (nucleo-completion--module-ready-p))
+  (let ((completion-styles '(nucleo))
+        (table '("!foo" "bar"))
+        (this-command 'completion-at-point)
+        (last-command 'self-insert-command))
+    (should (equal (completion-try-completion "fo" table nil 2) '("!foo" . 4)))
+    (let ((last-command 'completion-at-point))
+      (should (eq t (completion-try-completion "!foo" table nil 4))))
+    (should (equal (completion-try-completion "!foo" table nil 4) '("bar" . 3)))))
+
+(ert-deftest nucleo-completion-operator-query-after-table-change-test ()
+  "Typed operators still apply, including after the inserted name disappears."
+  (skip-unless (nucleo-completion--module-ready-p))
+  (let ((completion-styles '(nucleo))
+        (this-command 'completion-at-point)
+        (last-command 'completion-at-point)
+        (table (list "!foo" "bar")))
+    (should (equal (completion-all-completions "!foo" table nil 4) '("bar")))
+    (should (equal (completion-try-completion "fo" table nil 2) '("!foo" . 4)))
+    (should (equal (completion-try-completion "!foo" (copy-sequence table) nil 4)
+                   '("bar" . 3)))
+    (should (equal (completion-try-completion "fo" table nil 2) '("!foo" . 4)))
+    (setcar table "foobar")
+    (should (equal (completion-try-completion "!foo" table nil 4) '("bar" . 3)))))
+
 (ert-deftest nucleo-completion-raw-byte-repeat-tab-test ()
   "A filename inserted by TAB must still be a valid completion query."
   (let* ((completion-styles '(nucleo))

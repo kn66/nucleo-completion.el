@@ -84,12 +84,20 @@ from the query would make distinct filenames match."
                (push (match-string 0 pattern) terms)
                (setq start (match-end 0)))
              (nreverse terms))
-         (split-string pattern "[[:space:]]+" t))))))
+         (with-syntax-table (standard-syntax-table)
+           (split-string pattern "[[:space:]]+" t)))))))
+
+(defun nucleo-completion--contains-whitespace-p (pattern)
+  "Recognize the same whitespace as fallback term splitting in PATTERN.
+Major modes can treat newlines as comment terminators, hiding
+them from the [[:space:]] character class."
+  (with-syntax-table (standard-syntax-table)
+    (string-match-p "[[:space:]]" pattern)))
 
 (defun nucleo-completion--flex-nospace-p (pattern)
   "Return non-nil when built-in flex settings reject PATTERN."
   (and (bound-and-true-p completion-flex-nospace)
-       (string-match-p "[[:space:]]" pattern)))
+       (nucleo-completion--contains-whitespace-p pattern)))
 
 (defun nucleo-completion--pattern-constraint-p (term)
   "Return non-nil if TERM needs Nucleo's operator or escape handling."

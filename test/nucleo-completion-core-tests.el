@@ -30,17 +30,28 @@
                  "foo bar" table nil 7))))
 
 (ert-deftest nucleo-completion-flex-nospace-rejects-whitespace-test ()
-  (let ((completion-flex-nospace t)
-        (completion-ignore-case nil)
-        (table '("foo/bar" "bar/foo" "foobar")))
+  (with-temp-buffer
+    (emacs-lisp-mode)
+    (let ((completion-flex-nospace t))
+      (dolist (input '("foo\tbar" "foo\nbar" "foo\rbar" "foo\u2003bar"))
+        ;; A literal match would succeed if the separator went undetected.
+        (should-not (nucleo-completion-all-completions
+                     input (list input) nil (length input)))
+        (should-not (nucleo-completion-try-completion
+                     input (list input) nil (length input)))))))
+
+(ert-deftest nucleo-completion-fallback-splits-whitespace-in-lisp-mode-test ()
+  (with-temp-buffer
+    (emacs-lisp-mode)
     (cl-letf (((symbol-function 'nucleo-completion--module-ready-p)
                (lambda () nil)))
-      (dolist (input (list (concat "foo" (string ?\t) "bar")
-                           (concat "foo" (string ?\n) "bar")))
-        (should-not (nucleo-completion-all-completions
-                     input table nil (length input)))
-        (should-not (nucleo-completion-try-completion
-                     input table nil (length input)))))))
+      (let ((completion-flex-nospace nil)
+            (table '("foo\nbar" "bar/foo")))
+        (should (member "bar/foo" (nucleo-completion-all-completions
+                                   "foo\nbar" table nil 7)))
+        ;; Flex alone sees only the literal match and reports it as unique.
+        (should (equal (nucleo-completion-try-completion "foo\nbar" table nil 7)
+                       '("foo\nbar" . 7)))))))
 
 (ert-deftest nucleo-completion-pattern-preserves-match-data-test ()
   "Splitting terms and exclusions must preserve the caller's match."

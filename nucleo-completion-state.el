@@ -26,7 +26,7 @@
 (cl-defstruct (nucleo-completion--result
                (:constructor nucleo-completion--make-result))
   "Ranked candidates before highlighting and attaching the base size."
-  prefix pattern candidates context base-size top-info)
+  prefix pattern candidates context base-size top-info literal-insertion)
 
 (defvar-local nucleo-completion--saved-result nil
   "Last completed result available for interrupted completion in this buffer.")
@@ -90,8 +90,9 @@ identity checks, and only insertion needs a copy of the table."
      :settings (nucleo-completion--filter-settings regexp-list native-p))))
 
 (defun nucleo-completion--completion-context-matches-p
-    (context table pred regexp-list)
+    (context table pred regexp-list &optional settings)
   "Return non-nil when CONTEXT can be reused for TABLE, PRED, and REGEXP-LIST.
+Use SETTINGS if this pass already captured the filter settings.
 The completion table and predicate are compared by identity.  A
 matching prefix is not enough: interrupt reuse must not leak
 candidates from a different completion source."
@@ -99,8 +100,9 @@ candidates from a different completion source."
        (eq (nucleo-completion--context-table context) table)
        (eq (nucleo-completion--context-predicate context) pred)
        (equal (nucleo-completion--context-settings context)
-              (nucleo-completion--filter-settings
-               regexp-list (nucleo-completion--native-matcher-p)))))
+              (or settings
+                  (nucleo-completion--filter-settings
+                   regexp-list (nucleo-completion--native-matcher-p))))))
 
 (defun nucleo-completion--copy-ranked-candidates (candidates context)
   "Isolate CANDIDATES saved for insertion from the table and displayed rows.
@@ -112,17 +114,19 @@ tables in CONTEXT that support interrupted insertion."
     (copy-sequence candidates)))
 
 (defun nucleo-completion--record-current-result
-    (prefix needle all context &optional base-size top-info)
+    (prefix needle all context &optional base-size top-info literal-insertion)
   "Record ALL as the current completion result for PREFIX and NEEDLE.
 CONTEXT describes the completion source that produced ALL.
 BASE-SIZE is the completion table's base-size marker before
 PREFIX is applied.  TOP-INFO preserves native match positions for
-an unchanged query."
+an unchanged query.  LITERAL-INSERTION is a (COMMAND . NAME) pair
+when repeating COMMAND should keep NAME literal despite operators."
   (setq nucleo-completion--saved-result
         (nucleo-completion--make-result
          :prefix prefix :pattern needle
          :candidates (nucleo-completion--copy-ranked-candidates all context)
-         :context context :base-size base-size :top-info top-info)
+         :context context :base-size base-size :top-info top-info
+         :literal-insertion literal-insertion)
         nucleo-completion--filtering-p (not (string-empty-p needle))))
 
 (defun nucleo-completion--reset-completion-state (&optional filtering-p)
