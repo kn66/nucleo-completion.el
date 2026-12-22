@@ -8,6 +8,7 @@ use nucleo_matcher::{Matcher, Utf32Str};
 
 use super::{input_pending, interrupt_after_processed};
 use crate::regexp::RegexpGroups;
+use crate::EmacsString;
 
 pub(super) struct CandidateScan<'e> {
     pub(super) matches: Vec<ScoredCandidate<Value<'e>>>,
@@ -114,12 +115,12 @@ pub(super) fn rank_candidates<'e>(
             None
         };
         let value: Value = values.get(index)?;
-        let owned: String;
-        let text = match &mut source {
+        let owned: EmacsString;
+        let text: &str = match &mut source {
             CandidateSource::Cached(cache) => cache.rows[index].as_str(),
             CandidateSource::Building { strings, rows, .. } => {
                 // Score the frozen text, even if a live display string changes.
-                rows.push(strings.get(index)?);
+                rows.push(strings.get::<EmacsString>(index)?.0);
                 &rows[index]
             }
             CandidateSource::Live => {

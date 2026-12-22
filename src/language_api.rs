@@ -2,7 +2,9 @@
 
 use emacs::{defun, Env, IntoLisp, Result, Value};
 
-use crate::{filename, hangul, language_filename, languages, migemo, migemo_dictionary};
+use crate::{
+    filename, hangul, language_filename, languages, migemo, migemo_dictionary, EmacsString,
+};
 
 // Normalize only lookup syntax understood by the language matchers.  Candidate
 // text and generic fuzzy patterns must retain their original characters.
@@ -19,7 +21,7 @@ fn normalize_language_query(query: &str) -> String {
 /// Return an Emacs regexp for TERM using the bundled Japanese dictionary.
 /// Return nil for unsupported terms or expansions exceeding the size limit.
 #[defun]
-fn migemo_regexp<'e>(env: &'e Env, term: String) -> Result<Value<'e>> {
+fn migemo_regexp<'e>(env: &'e Env, term: EmacsString) -> Result<Value<'e>> {
     migemo::migemo_regexp(&normalize_language_query(&term)).into_lisp(env)
 }
 
@@ -27,7 +29,7 @@ fn migemo_regexp<'e>(env: &'e Env, term: String) -> Result<Value<'e>> {
 /// LANGUAGE is one of `japanese', `chinese', or `korean'.  The result is a
 /// reading expansion; callers can add a quoted literal alternative as needed.
 #[defun]
-fn isearch_regexp<'e>(env: &'e Env, language: Value<'e>, term: String) -> Result<Value<'e>> {
+fn isearch_regexp<'e>(env: &'e Env, language: Value<'e>, term: EmacsString) -> Result<Value<'e>> {
     let term = normalize_language_query(&term);
     let expression = if language == env.intern("japanese")? {
         migemo::text_regexp(&term)
@@ -43,8 +45,8 @@ fn isearch_regexp<'e>(env: &'e Env, language: Value<'e>, term: String) -> Result
 
 /// Import a local UTF-8 Migemo text dictionary from PATH.
 #[defun]
-fn migemo_load_dictionary<'e>(env: &'e Env, path: String) -> Result<Value<'e>> {
-    let dictionary = migemo_dictionary::load(std::path::Path::new(&path))?;
+fn migemo_load_dictionary<'e>(env: &'e Env, path: EmacsString) -> Result<Value<'e>> {
+    let dictionary = migemo_dictionary::load(std::path::Path::new(&path.0))?;
     Box::new(migemo::MigemoDictionary(dictionary)).into_lisp(env)
 }
 
@@ -52,7 +54,7 @@ fn migemo_load_dictionary<'e>(env: &'e Env, path: String) -> Result<Value<'e>> {
 #[defun]
 fn migemo_matcher<'e>(
     env: &'e Env,
-    term: String,
+    term: EmacsString,
     mut dictionaries: Value<'e>,
 ) -> Result<Value<'e>> {
     let mut extra = Vec::new();
@@ -70,7 +72,7 @@ fn migemo_matcher<'e>(
 /// Accept tone marks, tone numbers, ü, v, or u: and apostrophe syllable
 /// boundaries.  Include alternative readings and a partial final syllable.
 #[defun]
-fn pinyin_regexp<'e>(env: &'e Env, term: String) -> Result<Value<'e>> {
+fn pinyin_regexp<'e>(env: &'e Env, term: EmacsString) -> Result<Value<'e>> {
     language_filename::regexp(
         &normalize_language_query(&term),
         language_filename::FilenameLanguage::Pinyin,
@@ -81,7 +83,7 @@ fn pinyin_regexp<'e>(env: &'e Env, term: String) -> Result<Value<'e>> {
 /// Return an Emacs regexp for Hangul TERM.
 /// Allow complete syllables, initials, ASCII literals and filename affixes.
 #[defun]
-fn hangul_regexp<'e>(env: &'e Env, term: String) -> Result<Value<'e>> {
+fn hangul_regexp<'e>(env: &'e Env, term: EmacsString) -> Result<Value<'e>> {
     language_filename::regexp(
         &normalize_language_query(&term),
         language_filename::FilenameLanguage::Hangul,
@@ -93,7 +95,7 @@ fn hangul_regexp<'e>(env: &'e Env, term: String) -> Result<Value<'e>> {
 /// The language symbol chinese-with-initials also accepts pinyin initials.
 /// Return an opaque matcher, or nil for an unsupported term or language.
 #[defun]
-fn language_matcher<'e>(env: &'e Env, language: Value<'e>, term: String) -> Result<Value<'e>> {
+fn language_matcher<'e>(env: &'e Env, language: Value<'e>, term: EmacsString) -> Result<Value<'e>> {
     use language_filename::{FilenameLanguage, LanguageFilenameMatcher};
     use languages::{LanguageMatcher, PinyinInitialsMatcher, PinyinMatcher};
 
@@ -136,7 +138,7 @@ fn language_matcher<'e>(env: &'e Env, language: Value<'e>, term: String) -> Resu
 fn language_match<'e>(
     env: &'e Env,
     matcher: Value<'e>,
-    text: String,
+    text: EmacsString,
     start: usize,
     ignore_case: Value<'e>,
 ) -> Result<Value<'e>> {
@@ -152,7 +154,7 @@ fn language_match<'e>(
 fn filename_match_priority<'e>(
     env: &'e Env,
     matchers: Value<'e>,
-    text: String,
+    text: EmacsString,
     ignore_case: Value<'e>,
 ) -> Result<Value<'e>> {
     best_match_priority(
@@ -169,7 +171,7 @@ fn filename_match_priority<'e>(
 fn language_match_priority<'e>(
     env: &'e Env,
     matchers: Value<'e>,
-    text: String,
+    text: EmacsString,
     ignore_case: Value<'e>,
 ) -> Result<Value<'e>> {
     best_match_priority(

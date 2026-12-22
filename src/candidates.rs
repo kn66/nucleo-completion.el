@@ -8,6 +8,7 @@ use nucleo_matcher::pattern::{Normalization, Pattern};
 
 use crate::matcher::case_matching;
 use crate::regexp::RegexpGroups;
+use crate::EmacsString;
 use bundle::{build_bundle, interrupted_bundle, RegexpPriority};
 use scoring::{rank_candidates, SortOptions};
 
@@ -38,7 +39,7 @@ fn interrupt_after_processed(env: &Env, processed_count: usize) -> Result<bool> 
 #[defun]
 fn scan<'e>(
     env: &'e Env,
-    pattern: String,
+    pattern: EmacsString,
     candidates: Value<'e>,
     ignore_case: Value<'e>,
     sort_ties_by_length: Value<'e>,

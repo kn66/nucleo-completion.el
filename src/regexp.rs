@@ -13,6 +13,7 @@ use nucleo_matcher::{
 use regex::{Regex, RegexBuilder};
 
 use crate::languages::LanguageMatcher;
+use crate::EmacsString;
 
 // Limit both the input retained and each compiled automaton.  Broad language
 // expansions should fall back to Emacs rather than consume unbounded memory.
@@ -117,7 +118,7 @@ impl<'e> RegexpGroups<'e> {
                 let matcher = if value_type == user_ptr {
                     CandidateMatcher::Language(value.into_rust()?)
                 } else if value_type == cons && value.car::<Value>()? == pattern {
-                    let source: String = value.cdr()?;
+                    let source: EmacsString = value.cdr()?;
                     bytes += source.len();
                     if bytes > MAX_TOTAL_BYTES {
                         return Ok(None);
@@ -130,12 +131,12 @@ impl<'e> RegexpGroups<'e> {
                     let mut classes: Value = value.cdr()?;
                     let mut fuzzy = Vec::new();
                     while classes.is_not_nil() {
-                        let class: String = classes.car()?;
+                        let class: EmacsString = classes.car()?;
                         bytes += class.len();
                         if class.is_empty() || bytes > MAX_TOTAL_BYTES {
                             return Ok(None);
                         }
-                        fuzzy.push(class);
+                        fuzzy.push(class.0);
                         classes = classes.cdr()?;
                     }
                     if fuzzy.is_empty() {
@@ -143,7 +144,7 @@ impl<'e> RegexpGroups<'e> {
                     }
                     CandidateMatcher::FoldedFuzzy(fuzzy)
                 } else {
-                    let source: String = value.into_rust()?;
+                    let source: EmacsString = value.into_rust()?;
                     bytes += source.len();
                     if bytes > MAX_TOTAL_BYTES {
                         return Ok(None);

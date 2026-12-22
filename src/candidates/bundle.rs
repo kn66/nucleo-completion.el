@@ -6,6 +6,7 @@ use nucleo_matcher::{pattern::Pattern, Matcher};
 use super::scoring::CandidateScan;
 use super::{input_pending, interrupt_after_processed};
 use crate::matcher::matched_indices;
+use crate::EmacsString;
 
 pub(super) fn interrupted_bundle(env: &Env) -> Result<Value<'_>> {
     env.list((env.intern("nucleo-completion-interrupted")?, (), ()))
@@ -77,7 +78,7 @@ pub(super) fn build_bundle<'e>(
     };
     // Only fuzzy hits consume highlight slots.
     for (i, row) in matches.iter().take(highlight_limit).rev().enumerate() {
-        let text: String = row.value.into_rust()?;
+        let text: EmacsString = row.value.into_rust()?;
         let mut indices = nil;
         if let Some(positions) = matched_indices(pattern, &text, matcher) {
             for index in positions.into_iter().rev() {

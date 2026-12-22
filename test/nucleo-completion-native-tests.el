@@ -358,6 +358,42 @@
         (should (equal-including-properties
                  (nucleo-completion--module-results query items nil 10 t) expected))))))
 
+(ert-deftest nucleo-completion-native-scan-unibyte-test ()
+  "Each byte occupies one Emacs position even if the bytes form valid UTF-8."
+  (skip-unless (nucleo-completion--module-ready-p))
+  (dolist (nucleo-completion--cache-minimum-candidates '(100 1))
+    (let* ((nucleo-completion--candidate-cache nil)
+           (pair (unibyte-string ?x #xc3 #xa9 ?z))
+           (raw (unibyte-string ?x #xff ?z))
+           (items (list pair raw "xéz")))
+      (pcase-let ((`(,hits ,top ,_)
+                   (nucleo-completion--module-results
+                    (unibyte-string #xc3 #xa9 ?z) items nil 1)))
+        (should (equal hits (list pair)))
+        (should (eq (car hits) pair))
+        (should (equal (nth 2 (car top)) '(1 2 3))))
+      (pcase-let ((`(,hits ,top ,_)
+                   (nucleo-completion--module-results
+                    (unibyte-string #xff ?z) items nil 1)))
+        (should (equal hits (list raw)))
+        (should (eq (car hits) raw))
+        (should (equal (nth 2 (car top)) '(1 2)))))))
+
+(ert-deftest nucleo-completion-native-scan-nul-test ()
+  "A query must match every NUL, including those at the end of a string."
+  (skip-unless (nucleo-completion--module-ready-p))
+  (dolist (nucleo-completion--cache-minimum-candidates '(100 1))
+    (let ((nucleo-completion--candidate-cache nil)
+          (items '("a" "a\0" "a\0\0" "ab" "a\0b")))
+      (dolist (query '("a\0\0" "a\0b"))
+        (pcase-let ((`(,hits ,top ,_)
+                     (nucleo-completion--module-results query items nil 1)))
+          (should (equal hits (list query)))
+          (should (equal (nth 2 (car top)) '(0 1 2)))))
+      (should (equal (car (nucleo-completion--module-results
+                           "a\0" '("a" "a\0") nil 0))
+                     '("a\0"))))))
+
 (ert-deftest nucleo-completion-cache-multilingual-scan-test ()
   "First and repeated scans must return the same rows and metadata as a live scan."
   (skip-unless (nucleo-completion--module-ready-p))
