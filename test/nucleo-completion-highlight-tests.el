@@ -122,6 +122,30 @@
         (should (get-text-property
                  0 'face (nucleo-completion-highlight "q" (copy-sequence "x"))))))))
 
+(ert-deftest nucleo-completion-mixed-case-highlight-test ()
+  "Mixed matches retain the original case pairs and character offsets."
+  (skip-unless (nucleo-completion--module-ready-p))
+  (with-temp-buffer
+    (let ((completion-styles '(nucleo))
+          (nucleo-completion-languages '(japanese))
+          (completion-ignore-case t)
+          (case-table (copy-case-table (standard-case-table)))
+          (query "nihon q"))
+      (set-case-syntax-pair ?☃ ?q case-table)
+      (dolist (completion-lazy-hilit '(nil t))
+        (dolist (candidate (list "日本👩‍💻☃" (concat "日本👩‍💻" (string #x200000) "☃")))
+          (set-case-table case-table)
+          (let* ((completion-lazy-hilit-fn nil)
+                 (row (car (completion-all-completions
+                            query (list candidate) nil (length query)))))
+            (should (equal row candidate))
+            (when completion-lazy-hilit
+              (set-case-table (standard-case-table))
+              (setq row (funcall completion-lazy-hilit-fn (copy-sequence row))))
+            (should (equal (cl-loop for i below (length row)
+                                    when (get-text-property i 'face row) collect i)
+                           (list 0 1 (1- (length row)))))))))))
+
 (ert-deftest nucleo-completion-highlight-limit-sanitizes-test ()
   (let ((nucleo-completion-max-highlighted-completions 3))
     (should (= (nucleo-completion--highlight-limit) 3)))

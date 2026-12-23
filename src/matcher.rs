@@ -1,5 +1,7 @@
 //! Reuse Nucleo's matcher for candidate scoring and highlight positions.
 
+use crate::EmacsString;
+use emacs::{defun, Env, Result, Value};
 use nucleo_matcher::pattern::{CaseMatching, Pattern};
 use nucleo_matcher::{Config, Matcher, Utf32Str};
 use unicode_segmentation::UnicodeSegmentation;
@@ -14,6 +16,26 @@ pub(crate) fn case_matching(ignore_case: bool) -> CaseMatching {
     } else {
         CaseMatching::Respect
     }
+}
+
+/// Return (HEADS . OFFSETS) for Emacs case matching on TEXT.
+/// When requested, OFFSETS maps grapheme indices to character positions.
+/// Omit the map when every grapheme occupies one character.
+#[defun]
+fn grapheme_heads<'e>(env: &'e Env, text: EmacsString, offsets: Value<'e>) -> Result<Value<'e>> {
+    let mut buffer = Vec::new();
+    let candidate = Utf32Str::new(&text, &mut buffer);
+    let heads: String = candidate.chars().collect();
+    if !offsets.is_not_nil() || candidate.len() == text.chars().count() {
+        return env.cons(heads, ());
+    }
+    let positions = env.make_vector(candidate.len(), 0)?;
+    let mut start = 0;
+    for (index, grapheme) in text.graphemes(true).enumerate() {
+        positions.set(index, start)?;
+        start += grapheme.chars().count();
+    }
+    env.cons(heads, positions)
 }
 
 // Only the top matches need positions. Terms can overlap or occur out of order.

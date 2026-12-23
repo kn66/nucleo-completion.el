@@ -11,7 +11,6 @@
 
 (require 'cl-lib)
 (require 'subr-x)
-(require 'ucs-normalize)
 (require 'nucleo-completion-core)
 (require 'nucleo-completion-language)
 
@@ -46,18 +45,30 @@ expanders run through the Emacs regexp engine."
                            (and expanders
                                 (nucleo-completion--regexp-function-regexps term))))))
 
-(defun nucleo-completion--compose-for-case-matching (text)
-  "Compose combining marks before comparing TEXT with Emacs case pairs.
-Like Nucleo, treat a kana and its voicing mark as one character so
-an unvoiced query cannot match the base alone."
-  (if (string-match-p "\\c^" text)
-      (save-match-data (ucs-normalize-NFC-string text))
+(declare-function nucleo-completion-grapheme-heads "ext:nucleo-completion-module"
+                  (text offsets))
+
+(defun nucleo-completion--scrub-non-unicode-string (string)
+  "Return STRING with non-Unicode characters removed.
+Returns STRING itself when no character needs to be removed so
+the caller can detect untouched candidates with `eq'."
+  (if (nucleo-completion--unicode-string-p string)
+      string
+    (cl-remove-if-not #'nucleo-completion--unicode-scalar-p string)))
+
+(defun nucleo-completion--case-matching-heads (text)
+  "Use Nucleo's grapheme heads for Emacs case alternatives in TEXT.
+A case alternative must not match inside a joined emoji or match
+the unvoiced base of a decomposed kana."
+  (if (string-match-p "[^[:ascii:]]" text)
+      (car (nucleo-completion-grapheme-heads
+            (nucleo-completion--scrub-non-unicode-string text) nil))
     text))
 
 (defun nucleo-completion--folded-fuzzy (term equivalents)
   "Encode Emacs case EQUIVALENTS for each character of fuzzy TERM."
   (cons 'nucleo-completion--folded-fuzzy
-        (cl-loop for character across (nucleo-completion--compose-for-case-matching term)
+        (cl-loop for character across (nucleo-completion--case-matching-heads term)
                  collect (let ((members (list character))
                                (next (aref equivalents character)))
                            (while (and (characterp next)

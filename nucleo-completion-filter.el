@@ -50,7 +50,7 @@ still uses all terms for ranking and highlighting."
         (unless (nucleo-completion--common-literal-p term candidates)
           (let* ((folded-term (and completion-ignore-case
                                    (not (nucleo-completion--pattern-constraint-p term))
-                                   (nucleo-completion--compose-for-case-matching term)))
+                                   (nucleo-completion--case-matching-heads term)))
                  (expanded (nucleo-completion--regexp-function-regexps term))
                  (hits (car (nucleo-completion--module-completion-results
                              "" term candidates (and expanded 'expand) 0 nil
@@ -66,7 +66,7 @@ still uses all terms for ranking and highlighting."
                                     (and folded-term
                                          (nucleo-completion--subsequence-p
                                           folded-term
-                                          (nucleo-completion--compose-for-case-matching candidate))))
+                                          (nucleo-completion--case-matching-heads candidate))))
                            collect candidate))))))
     candidates))
 

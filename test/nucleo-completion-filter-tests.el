@@ -71,6 +71,22 @@
       (should (equal (completion-try-completion query table nil (length query))
                      '("xbfoo" . 5))))))
 
+(ert-deftest nucleo-completion-mixed-emoji-test ()
+  "A laptop only matches outside the joined emoji, even in a per-term scan."
+  (skip-unless (nucleo-completion--module-ready-p))
+  (let ((completion-styles '(nucleo))
+        (nucleo-completion-languages '(japanese))
+        (completion-ignore-case t)
+        (query "kensaku 💻")
+        (valid "検索👩‍💻💻"))
+    (dolist (nucleo-completion-regexp-functions '(nil (ignore)))
+      (dolist (other (list "other" (concat "other" (string #x200000))))
+        (let ((table (list "検索👩‍💻" other)))
+          (should-not (completion-try-completion query table nil (length query)))
+          (should (equal (completion-all-completions
+                          query (cons valid table) nil (length query))
+                         (list valid))))))))
+
 (ert-deftest nucleo-completion-mixed-voicing-marks-test ()
   "Case folding must not match a kana inside a voiced grapheme."
   (skip-unless (nucleo-completion--module-ready-p))

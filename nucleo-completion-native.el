@@ -43,19 +43,23 @@ regularly returns non-Unicode candidates."
   'nucleo-completion-interrupted
   "Marker used by the Rust module when scoring was interrupted.")
 
-(defun nucleo-completion--scrub-non-unicode-string (string)
-  "Return STRING with non-Unicode characters removed.
-Returns STRING itself when no character needs to be removed so
-the caller can detect untouched candidates with `eq'."
-  (if (nucleo-completion--unicode-string-p string)
-      string
-    (cl-remove-if-not #'nucleo-completion--unicode-scalar-p string)))
-
 (defun nucleo-completion--scrub-candidates (candidates)
   "Return CANDIDATES with non-Unicode markers removed for Rust.
 Keep the original list when no restoration will be needed."
   (let ((clean (mapcar #'nucleo-completion--scrub-non-unicode-string candidates)))
     (if (cl-every #'eq clean candidates) candidates clean)))
+
+(defun nucleo-completion--restore-indices (original indices)
+  "Adjust sorted INDICES in place for markers removed from ORIGINAL."
+  (let ((clean-index 0))
+    (cl-loop for character across original
+             for index from 0
+             while indices
+             when (nucleo-completion--unicode-scalar-p character)
+             do (when (= clean-index (car indices))
+                  (setcar indices index)
+                  (setq indices (cdr indices)))
+             (cl-incf clean-index))))
 
 (defun nucleo-completion--restore-bundle-candidates (bundle cleaned originals)
   "Restore ORIGINALS corresponding to CLEANED strings in BUNDLE.
@@ -69,18 +73,8 @@ confuse equal strings when history changes their order."
     (dolist (entry (nucleo-completion--bundle-top-info bundle))
       (when-let* ((original (gethash (car entry) source)))
         (setcar entry original)
-        ;; Rust returns sorted, unique character positions.  Walk only
-        ;; through the last match, skipping markers as the scrubber did.
-        (let ((indices (nucleo-completion--top-info-indices entry))
-              (clean-index 0))
-          (cl-loop for character across original
-                   for index from 0
-                   while indices
-                   when (nucleo-completion--unicode-scalar-p character)
-                   do (when (= clean-index (car indices))
-                        (setcar indices index)
-                        (setq indices (cdr indices)))
-                   (cl-incf clean-index)))))))
+        (nucleo-completion--restore-indices
+         original (nucleo-completion--top-info-indices entry))))))
 
 (defconst nucleo-completion--cache-minimum-candidates 4096
   "Minimum table size worth copying for repeated native scans.")

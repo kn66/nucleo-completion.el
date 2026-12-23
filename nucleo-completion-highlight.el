@@ -16,6 +16,9 @@
 (require 'nucleo-completion-ranking)
 (require 'nucleo-completion-native)
 
+(declare-function nucleo-completion-grapheme-heads "ext:nucleo-completion-module"
+                  (text offsets))
+
 (defvar completion-lazy-hilit)
 (defvar completion-lazy-hilit-fn)
 
@@ -153,6 +156,20 @@ SCORE is compared to MAX-SCORE."
            collect match
            do (setq start (1+ match))))
 
+(defun nucleo-completion--folded-indices (term haystack)
+  "Find the Emacs case alternative for TERM at original HAYSTACK positions."
+  (let* ((clean (nucleo-completion--scrub-non-unicode-string haystack))
+         (candidate (nucleo-completion-grapheme-heads clean t))
+         (positions (cdr candidate))
+         (indices (nucleo-completion--subsequence-indices
+                   (nucleo-completion--case-matching-heads term)
+                   (car candidate))))
+    (when positions
+      (setq indices (mapcar (lambda (i) (aref positions i)) indices)))
+    (unless (eq clean haystack)
+      (nucleo-completion--restore-indices haystack indices))
+    indices))
+
 (defconst nucleo-completion--compound-grapheme-regexp
   (rx (or (regexp "\\c^") "\u200D"
           (repeat 2 (any (?\U0001F1E6 . ?\U0001F1FF)))
@@ -183,16 +200,21 @@ one term without a Nucleo match for the whole query."
                            (with-case-table (standard-case-table)
                              (nucleo-completion--subsequence-indices term haystack)))
                           (t (nucleo-completion--subsequence-indices term haystack)))
-           if literal append literal
-           ;; Nucleo can normalize graphemes on either side of the match.
-           else if (and native (or constraint
-                                   (string-match-p "[^[:ascii:]]" term)
-                                   (string-match-p "[^[:ascii:]]" haystack)))
            append
-           (let* ((bundle (nucleo-completion--module-results
-                           term (list haystack) completion-ignore-case 1))
-                  (info (car (nucleo-completion--bundle-top-info bundle))))
-             (and info (nucleo-completion--top-info-indices info)))))
+           (or literal
+               ;; Nucleo can normalize graphemes on either side of the match.
+               (when (and native (or constraint
+                                     (string-match-p "[^[:ascii:]]" term)
+                                     (string-match-p "[^[:ascii:]]" haystack)))
+                 (let* ((bundle (nucleo-completion--module-results
+                                 term (list haystack) completion-ignore-case 1))
+                        (info (car (nucleo-completion--bundle-top-info bundle))))
+                   (and info (nucleo-completion--top-info-indices info))))
+               ;; Only mixed scans accept Emacs case pairs on a native miss.
+               (and native completion-ignore-case (cdr terms)
+                    (nucleo-completion--regexp-expanders)
+                    (not (nucleo-completion--pattern-constraint-p term))
+                    (nucleo-completion--folded-indices term haystack)))))
 
 (defun nucleo-completion-highlight (needle haystack &optional indices)
   "Highlight destructively the NEEDLE matches in HAYSTACK.
@@ -243,6 +265,7 @@ The callback retains only this result's cache and settings."
         (regexp-functions (copy-sequence nucleo-completion-regexp-functions))
         (minimum-term-length nucleo-completion-regexp-minimum-term-length)
         (ignore-case completion-ignore-case)
+        (case-table (current-case-table))
         (shared-score (and (eq max-score 'regexp-only) 1))
         (score-bands nucleo-completion-highlight-score-bands)
         (score-ratio nucleo-completion-high-score-ratio)
@@ -273,8 +296,9 @@ The callback retains only this result's cache and settings."
                    (indices (and info
                                  (nucleo-completion--top-info-indices
                                   info))))
-              (nucleo-completion--highlight-candidate
-               needle candidate score (or shared-score max-score) indices)))))
+              (with-case-table case-table
+                (nucleo-completion--highlight-candidate
+                 needle candidate score (or shared-score max-score) indices))))))
   (puthash completion-lazy-hilit-fn t nucleo-completion--highlight-callbacks)
   (when (and (bound-and-true-p completion-lazy-hilit) (minibufferp))
     (setq nucleo-completion--lazy-highlight

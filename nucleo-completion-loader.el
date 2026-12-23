@@ -261,14 +261,15 @@ incomplete or invalid selectors fall back to the older fixed filename."
     (let ((version (and (fboundp 'nucleo-completion-module-version)
                         (ignore-errors (nucleo-completion-module-version)))))
       (if (and (equal version nucleo-completion-required-module-version)
-               (fboundp 'nucleo-completion-scan))
+               (fboundp 'nucleo-completion-scan)
+               (fboundp 'nucleo-completion-grapheme-heads))
           t
         (unless nucleo-completion--module-version-warning-shown
           (setq nucleo-completion--module-version-warning-shown t)
           (display-warning
            'nucleo-completion
            (format (concat "Loaded Rust module version %s, but this package expects %s "
-                           "with the scan API. Install the matching module and restart Emacs.")
+                           "with the scan and grapheme APIs. Install the matching module and restart Emacs.")
                    (or version "unknown") nucleo-completion-required-module-version)
            :warning))
         nil))))
