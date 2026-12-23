@@ -23,6 +23,28 @@
                                 when (get-text-property i 'face row) collect i)
                        (list (string-search "b" text))))))))
 
+(ert-deftest nucleo-completion-mixed-grapheme-highlight-test ()
+  "A mixed query highlights the standalone letter outside the first grapheme."
+  (skip-unless (nucleo-completion--module-ready-p))
+  (let ((completion-styles '(nucleo))
+        (nucleo-completion-languages '(japanese))
+        (completion-ignore-case nil))
+    (dolist (completion-lazy-hilit '(nil t))
+      ;; A Hangul vowel after an initial and a letter after a prepend
+      ;; character both belong to the preceding grapheme.
+      (dolist (example '(("nihon \u1161" "日本\u1100\u1161-\u1161")
+                         ("nihon a" "日本\u0600a-a")))
+        (pcase-let* ((`(,query ,candidate) example)
+                     (completion-lazy-hilit-fn nil)
+                     (row (car (completion-all-completions
+                                query (list candidate) nil (length query)))))
+          (should (equal row candidate))
+          (when completion-lazy-hilit
+            (setq row (funcall completion-lazy-hilit-fn (copy-sequence row))))
+          (should (equal (cl-loop for i below (length row)
+                                  when (get-text-property i 'face row) collect i)
+                         '(0 1 5))))))))
+
 (ert-deftest nucleo-completion-highlight-scrubbed-marker-test ()
   "Precomputed positions refer to the original candidate."
   (skip-unless (nucleo-completion--module-ready-p))

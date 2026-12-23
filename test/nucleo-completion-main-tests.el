@@ -20,6 +20,22 @@
                        (list name)))
         (should (eq t (completion-try-completion input table nil pos)))))))
 
+(ert-deftest nucleo-completion-empty-operator-repeat-tab-test ()
+  "TAB from an empty field keeps a unique operator name literal."
+  (skip-unless (nucleo-completion--module-ready-p))
+  (let ((completion-styles '(nucleo))
+        (this-command 'completion-at-point)
+        (last-command 'self-insert-command))
+    (dolist (name '("!foo" "^foo" "foo$" "a !foo"))
+      (let* ((table (list name))
+             (first (completion-try-completion "" table nil 0)))
+        (should (equal first (cons name (length name))))
+        (let ((last-command this-command))
+          (should (eq t (completion-try-completion (car first) table nil (cdr first))))
+          (should (equal (completion-all-completions name table nil (length name))
+                         table)))
+        (should-not (completion-try-completion name table nil (length name)))))))
+
 (ert-deftest nucleo-completion-icomplete-operator-repeat-tab-test ()
   "Icomplete's preview between TABs must keep the inserted name literal."
   (skip-unless (nucleo-completion--module-ready-p))

@@ -478,15 +478,29 @@ TABLE, PRED, and POINT follow `completion-try-completion' semantics."
       t)
      ((string-empty-p pattern)
       (nucleo-completion--reset-completion-state)
-      (if (nucleo-completion--file-completion-p table)
-          (let ((candidates (car (nucleo-completion--initial-completion-data
-                                  prefix table pred))))
-            (nucleo-completion--try-result
-             string point prefix pattern suffix candidates table pred
-             (nucleo-completion--native-matcher-p)))
-        (nucleo-completion--refine-try-result
-         (completion-flex-try-completion string table pred point)
-         string point table pred)))
+      (let* ((module-p (nucleo-completion--native-matcher-p))
+             (result
+              (if (nucleo-completion--file-completion-p table)
+                  (let ((candidates (car (nucleo-completion--initial-completion-data
+                                          prefix table pred))))
+                    (nucleo-completion--try-result
+                     string point prefix pattern suffix candidates table pred module-p))
+                (nucleo-completion--refine-try-result
+                 (completion-flex-try-completion string table pred point)
+                 string point table pred))))
+        ;; Empty fields bypass ranking, so there is no saved result to
+        ;; carry an operator name across TABs.  Recheck it against the
+        ;; live table on repeat, just like a name inserted after filtering.
+        (when (and module-p (not non-essential) (consp result)
+                   (> (cdr result) (length prefix))
+                   (string-prefix-p prefix (car result)))
+          (let ((name (substring-no-properties (car result) (length prefix) (cdr result))))
+            (when (string-match-p nucleo-completion--operator-regexp name)
+              (nucleo-completion--record-current-result
+               prefix pattern (list name)
+               (nucleo-completion--completion-context table pred completion-regexp-list)
+               nil nil (cons this-command name)))))
+        result))
      (t
       ;; Even plain ASCII can match accented candidates through Nucleo's
       ;; normalization.  Flex alone can miss those alternatives.

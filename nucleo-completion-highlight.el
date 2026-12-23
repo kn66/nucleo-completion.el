@@ -170,29 +170,22 @@ SCORE is compared to MAX-SCORE."
       (nucleo-completion--restore-indices haystack indices))
     indices))
 
-(defconst nucleo-completion--compound-grapheme-regexp
-  (rx (or (regexp "\\c^") "\u200D"
-          (repeat 2 (any (?\U0001F1E6 . ?\U0001F1FF)))
-          (any (?\U0001F3FB . ?\U0001F3FF))))
-  "Combining marks, emoji joiners, regional indicator pairs and skin tones.
-Nucleo matches the first character of a grapheme.  Literal lookup can
-instead highlight an interior character or the base of a voiced kana.")
+(defun nucleo-completion--compound-grapheme-p (text)
+  "Return non-nil when literal positions in TEXT can differ from Nucleo's.
+A grapheme can span several characters even without combining marks,
+as with Hangul Jamo.  Removed frontend markers also shorten the text."
+  (length< (nucleo-completion--case-matching-heads text) (length text)))
 
 (defun nucleo-completion--highlight-indices (terms haystack)
   "Find fuzzy positions for TERMS in HAYSTACK.
 Match terms independently because a language expansion can satisfy
 one term without a Nucleo match for the whole query."
   (cl-loop with native = (nucleo-completion--native-matcher-p)
-           with grapheme-regexp = nucleo-completion--compound-grapheme-regexp
-           with compound = (and native (string-match-p grapheme-regexp haystack))
            ;; Only native fuzzy matching ignores buffer-specific case pairs.
            with fold-native = (and native completion-ignore-case
                                    (not (eq (current-case-table) (standard-case-table))))
            for term in terms
-           for constraint = (and native
-                                 (or compound
-                                     (string-match-p grapheme-regexp term)
-                                     (nucleo-completion--pattern-constraint-p term)))
+           for constraint = (and native (nucleo-completion--pattern-constraint-p term))
            ;; Keep the earliest subsequence for ordinary fuzzy terms.
            for literal = (cond
                           (constraint nil)
@@ -201,7 +194,13 @@ one term without a Nucleo match for the whole query."
                              (nucleo-completion--subsequence-indices term haystack)))
                           (t (nucleo-completion--subsequence-indices term haystack)))
            append
-           (or literal
+           ;; Only check grapheme boundaries when there are literal
+           ;; positions to reuse.  Expansions often have none.
+           (or (and literal
+                    (not (and native
+                              (or (nucleo-completion--compound-grapheme-p haystack)
+                                  (nucleo-completion--compound-grapheme-p term))))
+                    literal)
                ;; Nucleo can normalize graphemes on either side of the match.
                (when (and native (or constraint
                                      (string-match-p "[^[:ascii:]]" term)
@@ -213,7 +212,7 @@ one term without a Nucleo match for the whole query."
                ;; Only mixed scans accept Emacs case pairs on a native miss.
                (and native completion-ignore-case (cdr terms)
                     (nucleo-completion--regexp-expanders)
-                    (not (nucleo-completion--pattern-constraint-p term))
+                    (not constraint)
                     (nucleo-completion--folded-indices term haystack)))))
 
 (defun nucleo-completion-highlight (needle haystack &optional indices)
