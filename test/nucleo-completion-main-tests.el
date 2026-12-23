@@ -472,6 +472,15 @@
                               (car result) table nil (cdr result))
                              before)))))))))
 
+(ert-deftest nucleo-completion-accented-case-fold-test ()
+  "Ignoring case keeps the micro sign in an accented fuzzy match."
+  (skip-unless (nucleo-completion--module-ready-p))
+  (let ((completion-styles '(nucleo))
+        (completion-ignore-case t)
+        (table '("café-µm.txt" "cafe-µm.txt")))
+    (should (equal (completion-try-completion "éµ" table nil 2)
+                   '("café-µm.txt" . 11)))))
+
 (ert-deftest nucleo-completion-stroked-letter-repeat-test ()
   "Case-insensitive completion still accepts an inserted stroked letter."
   (skip-unless (nucleo-completion--module-ready-p))

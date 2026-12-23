@@ -2,6 +2,21 @@
 
 (require 'nucleo-completion-test-helper)
 
+(ert-deftest nucleo-completion-unicode-path-boundary-test ()
+  "Prefer the start of the file name even with a Japanese suffix."
+  (skip-unless (nucleo-completion--module-ready-p))
+  (let ((completion-styles '(nucleo))
+        (completion-lazy-hilit nil))
+    (dolist (completion-ignore-case '(nil t))
+      (pcase-dolist (`(,query ,name ,expected)
+                     '(("a" "data/archive-日本.txt" (5))
+                       ("'ar" "share/archive-日.txt" (6 7))))
+        (let ((row (car (completion-all-completions query (list name) nil (length query)))))
+          (should (equal row name))
+          (should (equal (cl-loop for i below (length row)
+                                  when (get-text-property i 'face row) collect i)
+                         expected)))))))
+
 (ert-deftest nucleo-completion-lazy-highlight-dynamic-binding-test ()
   (let ((completion-lazy-hilit t)
         (completion-lazy-hilit-fn nil))

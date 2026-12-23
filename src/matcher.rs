@@ -134,6 +134,44 @@ mod tests {
     }
 
     #[test]
+    fn accented_queries_fold_lowercase_variants_across_gaps() {
+        let mut matcher = new_matcher();
+        // The accent disables smart normalization, but not case folding.
+        for (query, text) in [("éµ", "é-µ"), ("éσ", "é-ς"), ("és", "é-ſ")] {
+            let pattern = Pattern::parse(query, CaseMatching::Ignore, Normalization::Smart);
+            assert_eq!(
+                matched_indices(&pattern, text, &mut matcher),
+                Some(vec![0, 2]),
+                "{query:?} on {text:?}"
+            );
+        }
+        assert_native_match("éσ", "é-ς", None);
+    }
+
+    #[test]
+    fn unicode_suffix_preserves_path_boundary_scores() {
+        let mut matcher = new_matcher();
+        for (query, stem, expected) in [
+            ("a", "data/archive-", vec![5]),
+            ("'ar", "share/archive-", vec![6, 7]),
+        ] {
+            let pattern = Pattern::parse(query, CaseMatching::Respect, Normalization::Smart);
+            let ascii = format!("{stem}en.txt");
+            let unicode = format!("{stem}日本.txt");
+            let score = pattern.score(Utf32Str::new(&ascii, &mut Vec::new()), &mut matcher);
+            assert_eq!(
+                pattern.score(Utf32Str::new(&unicode, &mut Vec::new()), &mut matcher),
+                score,
+                "{query:?} on {unicode:?}"
+            );
+            assert_eq!(
+                matched_indices(&pattern, &unicode, &mut matcher),
+                Some(expected)
+            );
+        }
+    }
+
+    #[test]
     fn stroked_letters_keep_both_cases_in_case_insensitive_searches() {
         let mut matcher = new_matcher();
         for (upper, lower, plain) in [("Ⱥ", "ⱥ", "a"), ("Ⱦ", "ⱦ", "t")] {

@@ -108,26 +108,14 @@ impl Char for char {
     }
 
     #[inline(always)]
-    fn char_class_and_normalize(mut self, config: &Config) -> (Self, CharClass) {
+    fn char_class_and_normalize(self, config: &Config) -> (Self, CharClass) {
         if self.is_ascii() {
             let (c, class) = AsciiChar(self as u8).char_class_and_normalize(config);
             return (c.0 as char, class);
         }
-        let char_class = char_class_non_ascii(self);
-        #[cfg(feature = "unicode-casefold")]
-        let mut case_fold = char_class == CharClass::Upper;
-        #[cfg(feature = "unicode-normalization")]
-        if config.normalize {
-            self = normalize::normalize(self);
-            case_fold = true
-        }
-        #[cfg(feature = "unicode-casefold")]
-        if case_fold && config.ignore_case {
-            self = CASE_FOLDING_SIMPLE
-                .binary_search_by_key(&self, |(upper, _)| *upper)
-                .map_or(self, |idx| CASE_FOLDING_SIMPLE[idx].1)
-        }
-        (self, char_class)
+        // Lowercase characters such as µ and ς also have case folds.
+        // Use the original class for scoring, even when the fold changes it.
+        (self.normalize(config), char_class_non_ascii(self))
     }
 
     #[inline(always)]

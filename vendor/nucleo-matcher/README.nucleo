@@ -12,8 +12,12 @@ Local changes from upstream:
 - In src/chars.rs the unicode-segmentation feature uses unicode-normalization
   0.1.24 (Unicode 16.0) to compose combining marks before matching the first
   character of a grapheme. Hangul Jamo remain subject to the Korean matcher.
+  Scoring applies Unicode case folding to lowercase variants such as µ and ς
+  even when an accented query disables normalization.
 - In src/exact.rs the Unicode substring search includes the last possible
   start position so that a terminal match also triggers exclusion.
+  It tracks skipped characters so a match after a path separator receives
+  the same boundary bonus as in ASCII text.
 - In src/lib.rs the case-sensitive ASCII comparison uses the requested
   range so a prefix or suffix can match a longer candidate.
 - src/chars/normalize.rs includes the generated src/chars/normalize_data.rs.
