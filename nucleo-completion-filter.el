@@ -48,8 +48,9 @@ still uses all terms for ranking and highlighting."
     (while (and candidates terms)
       (let ((term (pop terms)))
         (unless (nucleo-completion--common-literal-p term candidates)
-          (let* ((fold-case (and completion-ignore-case
-                                 (not (nucleo-completion--pattern-constraint-p term))))
+          (let* ((folded-term (and completion-ignore-case
+                                   (not (nucleo-completion--pattern-constraint-p term))
+                                   (nucleo-completion--compose-for-case-matching term)))
                  (expanded (nucleo-completion--regexp-function-regexps term))
                  (hits (car (nucleo-completion--module-completion-results
                              "" term candidates (and expanded 'expand) 0 nil
@@ -62,9 +63,10 @@ still uses all terms for ranking and highlighting."
                   (cl-loop for candidate in candidates
                            when (or (gethash candidate matches)
                                     ;; Custom Emacs case pairs are unknown to Rust.
-                                    (and fold-case
+                                    (and folded-term
                                          (nucleo-completion--subsequence-p
-                                          term candidate)))
+                                          folded-term
+                                          (nucleo-completion--compose-for-case-matching candidate))))
                            collect candidate))))))
     candidates))
 

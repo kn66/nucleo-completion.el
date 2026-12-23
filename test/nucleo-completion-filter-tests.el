@@ -71,6 +71,30 @@
       (should (equal (completion-try-completion query table nil (length query))
                      '("xbfoo" . 5))))))
 
+(ert-deftest nucleo-completion-mixed-voicing-marks-test ()
+  "Case folding must not match a kana inside a voiced grapheme."
+  (skip-unless (nucleo-completion--module-ready-p))
+  (let ((completion-styles '(nucleo))
+        (nucleo-completion-languages '(japanese))
+        (completion-ignore-case t))
+    ;; Adding a custom expander selects the per-term scan.
+    (dolist (nucleo-completion-regexp-functions '(nil (ignore)))
+      (dolist (query '("kensaku か" "か kensaku"))
+        (let ((table '("検索が" "検索か\u3099" "検索か\u3099くか")))
+          (should (equal (completion-all-completions query table nil (length query))
+                         '("検索か\u3099くか")))
+          (should-not (completion-try-completion
+                       query '("検索か\u3099") nil (length query)))))
+      (should-not (completion-all-completions
+                   "kensaku は" '("検索ぱ" "検索は\u309a") nil 9))
+      (dolist (query '("kensaku が" "kensaku か\u3099"))
+        (string-match "b" "abc")
+        (let* ((hits (completion-all-completions
+                      query '("検索が" "検索か\u3099" "検索か") nil (length query)))
+               (saved-match (match-data)))
+          (should (equal hits '("検索が" "検索か\u3099")))
+          (should (equal saved-match '(1 2))))))))
+
 (ert-deftest nucleo-completion-native-mixed-parity-test ()
   "Compare small-table native results with the per-term scan."
   (skip-unless (nucleo-completion--module-ready-p))

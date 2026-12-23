@@ -46,6 +46,7 @@ The available languages are set by `nucleo-completion-languages'."
       (progn
         (add-hook 'isearch-mode-hook #'nucleo-completion--isearch-enable-expansion)
         (add-hook 'isearch-mode-end-hook #'nucleo-completion--isearch-end)
+        (advice-add 'isearch-update :before #'nucleo-completion--isearch-toggle)
         (advice-add 'isearch-repeat :around #'nucleo-completion--isearch-repeat)
         (advice-add 'isearch-search-and-update :before
                     #'nucleo-completion--isearch-retry)
@@ -54,6 +55,7 @@ The available languages are set by `nucleo-completion-languages'."
     (remove-hook 'isearch-mode-hook #'nucleo-completion--isearch-enable-expansion)
     (remove-hook 'isearch-mode-end-hook #'nucleo-completion--isearch-end)
     (nucleo-completion--isearch-end)
+    (advice-remove 'isearch-update #'nucleo-completion--isearch-toggle)
     (advice-remove 'isearch-repeat #'nucleo-completion--isearch-repeat)
     (advice-remove 'isearch-search-and-update #'nucleo-completion--isearch-retry)
     (advice-remove 'isearch-update-from-string-properties
@@ -90,6 +92,13 @@ The available languages are set by `nucleo-completion-languages'."
   (when (eq isearch-regexp-function #'nucleo-completion--isearch-regexp)
     (add-function :around (var isearch-push-state-function)
                   #'nucleo-completion--isearch-save-state)))
+
+(defun nucleo-completion--isearch-toggle ()
+  "Restore expansion when a mode toggle returns to ordinary Isearch."
+  ;; Toggles clear the regexp function without rerunning `isearch-mode-hook'.
+  ;; `isearch-update' resets the toggle marker before its post-hook runs.
+  (when (and isearch-mode (eq isearch-adjusted 'toggle))
+    (nucleo-completion--isearch-enable-expansion)))
 
 (defun nucleo-completion--isearch-restore-properties (restore string)
   "Call RESTORE for STRING while retaining automatic language expansion."

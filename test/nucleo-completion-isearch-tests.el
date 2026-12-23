@@ -107,6 +107,34 @@
             (when (bound-and-true-p isearch-mode) (isearch-done))
             (nucleo-completion-isearch-mode -1)))))))
 
+(ert-deftest nucleo-completion-isearch-toggle-readings-test ()
+  "Leaving an explicit search mode restores readings in the same search."
+  (skip-unless (nucleo-completion--module-ready-p))
+  (let ((search-default-mode nil)
+        (search-ring nil)
+        (nucleo-completion-languages '(japanese)))
+    (save-window-excursion
+      (with-temp-buffer
+        (switch-to-buffer (current-buffer))
+        (insert "検索")
+        (unwind-protect
+            (progn
+              (nucleo-completion-isearch-mode 1)
+              (dolist (toggle '(isearch-toggle-regexp isearch-toggle-word
+                                isearch-toggle-symbol isearch-toggle-char-fold))
+                (goto-char (point-min))
+                (isearch-forward nil t)
+                (funcall toggle)
+                (isearch-process-search-string "kensaku" "kensaku")
+                (should-not isearch-success)
+                (funcall toggle)
+                (isearch-repeat-forward)
+                (should isearch-success)
+                (should (= (point) (point-max)))
+                (isearch-done t)))
+          (when isearch-mode (isearch-done t))
+          (nucleo-completion-isearch-mode -1))))))
+
 (ert-deftest nucleo-completion-isearch-counted-repeat-test ()
   "Extending a search stays on the occurrence selected by a numeric repeat."
   (let ((search-default-mode nil)

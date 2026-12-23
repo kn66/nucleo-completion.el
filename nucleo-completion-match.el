@@ -11,6 +11,7 @@
 
 (require 'cl-lib)
 (require 'subr-x)
+(require 'ucs-normalize)
 (require 'nucleo-completion-core)
 (require 'nucleo-completion-language)
 
@@ -45,10 +46,18 @@ expanders run through the Emacs regexp engine."
                            (and expanders
                                 (nucleo-completion--regexp-function-regexps term))))))
 
+(defun nucleo-completion--compose-for-case-matching (text)
+  "Compose combining marks before comparing TEXT with Emacs case pairs.
+Like Nucleo, treat a kana and its voicing mark as one character so
+an unvoiced query cannot match the base alone."
+  (if (string-match-p "\\c^" text)
+      (save-match-data (ucs-normalize-NFC-string text))
+    text))
+
 (defun nucleo-completion--folded-fuzzy (term equivalents)
   "Encode Emacs case EQUIVALENTS for each character of fuzzy TERM."
   (cons 'nucleo-completion--folded-fuzzy
-        (cl-loop for character across term
+        (cl-loop for character across (nucleo-completion--compose-for-case-matching term)
                  collect (let ((members (list character))
                                (next (aref equivalents character)))
                            (while (and (characterp next)

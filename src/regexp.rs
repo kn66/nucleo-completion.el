@@ -52,7 +52,9 @@ impl CandidateMatcher<'_> {
             Self::Regexp(regexp) => regexp.is_match(text).then_some(0),
             Self::Language(matcher) => matcher.match_quality(text, ignore_case),
             Self::FoldedFuzzy(classes) => {
-                let mut characters = text.chars();
+                // Use the same grapheme heads as Pattern so case folding
+                // cannot match the unvoiced base of a decomposed kana.
+                let mut characters = utf32.chars();
                 classes
                     .iter()
                     .all(|class| characters.any(|character| class.contains(character)))
@@ -350,6 +352,18 @@ mod tests {
         assert!(groups.is_match("日本-K\nς"));
         assert!(!groups.is_match("日本-K\nς"));
         assert!(!groups.is_match("Σ-K"));
+    }
+
+    #[test]
+    fn folded_fuzzy_does_not_split_voiced_kana() {
+        let groups = RegexpGroups {
+            matchers: vec![CandidateMatcher::FoldedFuzzy(vec!["か".into()])],
+            groups: vec![vec![0]],
+            ignore_case: true,
+        };
+        assert!(!groups.is_match("が"));
+        assert!(!groups.is_match("か\u{3099}"));
+        assert!(groups.is_match("か\u{3099}くか"));
     }
 
     #[test]
