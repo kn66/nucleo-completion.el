@@ -31,7 +31,15 @@ impl FromLisp<'_> for EmacsString {
         if !bytes.is_ascii() && !value.env.call("multibyte-string-p", (value,))?.is_not_nil() {
             return Ok(Self(bytes.into_iter().map(char::from).collect()));
         }
-        Ok(Self(String::from_utf8(bytes)?))
+        // Emacs can copy surrogate code points as invalid UTF-8. Report
+        // the same condition as copy_string_contents for non-Unicode text.
+        match String::from_utf8(bytes) {
+            Ok(text) => Ok(Self(text)),
+            Err(_) => value.env.signal(
+                "wrong-type-argument",
+                (value.env.intern("unicode-string-p")?, value),
+            ),
+        }
     }
 }
 

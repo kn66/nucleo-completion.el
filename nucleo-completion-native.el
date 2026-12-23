@@ -23,7 +23,7 @@
                            history-ranks regexp-groups regexp-priority include-regexp-top-info))
 
 (defcustom nucleo-completion-scrub-non-unicode-candidates nil
-  "Whether to strip non-Unicode codepoints before calling the Rust module.
+  "Whether to strip characters that Rust cannot encode as UTF-8.
 Some frontends append disambiguation characters above Unicode's
 maximum codepoint to completion candidates.  The Rust module
 cannot encode those characters as UTF-8, so enabling this option
@@ -49,9 +49,7 @@ Returns STRING itself when no character needs to be removed so
 the caller can detect untouched candidates with `eq'."
   (if (nucleo-completion--unicode-string-p string)
       string
-    (cl-remove-if (lambda (character)
-                    (> character nucleo-completion--max-unicode-codepoint))
-                  string)))
+    (cl-remove-if-not #'nucleo-completion--unicode-scalar-p string)))
 
 (defun nucleo-completion--scrub-candidates (candidates)
   "Return CANDIDATES with non-Unicode markers removed for Rust.
@@ -78,7 +76,7 @@ confuse equal strings when history changes their order."
           (cl-loop for character across original
                    for index from 0
                    while indices
-                   when (<= character nucleo-completion--max-unicode-codepoint)
+                   when (nucleo-completion--unicode-scalar-p character)
                    do (when (= clean-index (car indices))
                         (setcar indices index)
                         (setq indices (cdr indices)))

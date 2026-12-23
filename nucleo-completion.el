@@ -369,7 +369,8 @@ matches exist."
                       (nucleo-completion--insert-field prefix name suffix table string)
                       string point table pred)))
         ;; Emacs strips text properties when inserting the completion.
-        (when (and module-p nucleo-completion--saved-result (consp result)
+        (when (and module-p (not non-essential)
+                   nucleo-completion--saved-result (consp result)
                    (string-match-p nucleo-completion--operator-regexp name)
                    (equal (car result) (concat prefix name suffix)))
           (setf (nucleo-completion--result-literal-insertion
@@ -423,10 +424,8 @@ Return (BASE-SIZE CANDIDATES TOP-INFO FULL-SCORES)."
     (nucleo-completion--invalidate-changed-prefix prefix)
     (let* ((previous nucleo-completion--saved-result)
            (inserted (and previous (nucleo-completion--result-literal-insertion previous)))
-           ;; A user can erase and retype the same text between two TABs.
            ;; For a repeat, use the live row so table edits and PRED still apply.
-           (literal (and inserted (eq last-command (car inserted))
-                         (equal pattern (cdr inserted))
+           (literal (and (nucleo-completion--literal-insertion-p inserted pattern)
                          (nucleo-completion--completion-context-matches-p
                           (nucleo-completion--result-context previous)
                           table pred completion-regexp-list
@@ -472,6 +471,11 @@ TABLE, PRED, and POINT follow `completion-try-completion' semantics."
     (cond
      ((nucleo-completion--flex-nospace-p pattern)
       (nucleo-completion--reset-completion-state))
+     ;; Icomplete asks again using its single sorted match as the table.
+     ;; Re-ranking it would discard the original source and reparse the name.
+     ((and non-essential (eq table completion-all-sorted-completions)
+           (not pred) (equal string (car-safe table)) (null (cdr table)))
+      t)
      ((string-empty-p pattern)
       (nucleo-completion--reset-completion-state)
       (if (nucleo-completion--file-completion-p table)

@@ -18,7 +18,8 @@
 
 (ert-deftest nucleo-completion-character-boundaries-test ()
   "Ignore disambiguation markers when deciding ASCII priority only."
-  (dolist (text (list (unibyte-string 255) (string #x80) (string #x10ffff)))
+  (dolist (text (list (unibyte-string 255) (string #x80)
+                      (string #xd7ff) (string #xe000) (string #x10ffff)))
     (should (nucleo-completion--unicode-string-p text))
     (should-not (nucleo-completion--ascii-string-p text)))
   (let ((marked (string #x7f #x110000 #x200000)))
@@ -357,6 +358,30 @@
             (nucleo-completion--cache-minimum-candidates 1))
         (should (equal-including-properties
                  (nucleo-completion--module-results query items nil 10 t) expected))))))
+
+(ert-deftest nucleo-completion-native-surrogate-candidates-test ()
+  "Restore the original candidate and its match positions after scrubbing."
+  (skip-unless (nucleo-completion--module-ready-p))
+  (dolist (nucleo-completion--cache-minimum-candidates '(100 1))
+    (dolist (nucleo-completion-scrub-non-unicode-candidates '(nil t))
+      (let* ((nucleo-completion--candidate-cache nil)
+             (marked (string #xd800 ?b #xdfff ?a))
+             (items (list marked "other")))
+        (dotimes (_ 2)
+          (pcase-let ((`(,hits ,top ,_)
+                       (nucleo-completion--module-results "ba" items nil 1)))
+            (should (eq (car hits) marked))
+            (should (eq (caar top) marked))
+            (should (equal (nth 2 (car top)) '(1 3)))))))))
+
+(ert-deftest nucleo-completion-native-surrogate-query-test ()
+  "Keep surrogate characters literal when matching a query in Lisp."
+  (skip-unless (nucleo-completion--module-ready-p))
+  (dolist (character '(#xd800 #xdfff))
+    (let* ((query (string character))
+           (marked (concat "a" query))
+           (hits (nucleo-completion-all-completions query (list "a" marked))))
+      (should (equal hits (list marked))))))
 
 (ert-deftest nucleo-completion-native-scan-unibyte-test ()
   "Each byte occupies one Emacs position even if the bytes form valid UTF-8."

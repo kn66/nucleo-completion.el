@@ -20,6 +20,47 @@
                        (list name)))
         (should (eq t (completion-try-completion input table nil pos)))))))
 
+(ert-deftest nucleo-completion-icomplete-operator-repeat-tab-test ()
+  "Icomplete's preview between TABs must keep the inserted name literal."
+  (skip-unless (nucleo-completion--module-ready-p))
+  (require 'icomplete)
+  (with-temp-buffer
+    (let* ((completion-styles '(nucleo))
+           (table (list "!foo" "bar"))
+           (this-command 'completion-at-point)
+           (last-command 'self-insert-command)
+           (first (completion-try-completion "fo" table nil 2)))
+      (insert (car first))
+      ;; Icomplete runs in post-command-hook before last-command changes.
+      (let ((completion-in-region--data (list (point-min) (point-max) table nil))
+            (completion-all-sorted-completions nil)
+            (icomplete-vertical-mode nil)
+            (non-essential t))
+        (icomplete-completions (buffer-string) table nil t)
+        (should (equal (car completion-all-sorted-completions) "!foo")))
+      (let ((last-command this-command))
+        (should (eq t (completion-try-completion (buffer-string) table nil 4)))))))
+
+(ert-deftest nucleo-completion-interrupted-retyped-operator-test ()
+  "An interrupted search must not treat retyped operators as a TAB insertion."
+  (skip-unless (nucleo-completion--module-ready-p))
+  (let ((table (list "!foo" "bar"))
+        (this-command 'completion-at-point)
+        (last-command 'completion-at-point))
+    (should (equal (nucleo-completion-try-completion "fo" table nil 2) '("!foo" . 4)))
+    (should (eq t (nucleo-completion-try-completion "!foo" table nil 4)))
+    (dolist (pending '(t nil))
+      (cl-letf (((symbol-function 'input-pending-p) (lambda (&rest _) pending))
+                ((symbol-function 'nucleo-completion-scan)
+                 (lambda (&rest _) '(nucleo-completion-interrupted))))
+        (should (eq t (nucleo-completion-try-completion "!foo" table nil 4)))
+        (let ((last-command 'self-insert-command))
+          (should-not (nucleo-completion-try-completion "!foo" table nil 4))
+          (should-not (nucleo-completion-all-completions "!foo" table nil 4)))))
+    (let ((last-command 'self-insert-command))
+      (should (equal (nucleo-completion-try-completion "!foo" table nil 4)
+                     '("bar" . 3))))))
+
 (ert-deftest nucleo-completion-retyped-operator-test ()
   "Typing the same name again starts a new query even without live completion."
   (skip-unless (nucleo-completion--module-ready-p))

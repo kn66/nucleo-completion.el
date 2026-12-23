@@ -48,10 +48,16 @@ Use a symbol or a cons tagged with the kind of search data."
           value))
     (funcall producer)))
 
+(defun nucleo-completion--unicode-scalar-p (character)
+  "Return non-nil if CHARACTER can be encoded as UTF-8.
+Emacs strings may contain surrogates as well as characters above Unicode."
+  (and (<= character nucleo-completion--max-unicode-codepoint)
+       (not (<= #xd800 character #xdfff))))
+
 (defun nucleo-completion--unicode-string-p (string)
-  "Return non-nil when every character in STRING is a Unicode codepoint."
+  "Return non-nil when every character in STRING is a Unicode scalar value."
   (cl-loop for character across string
-           always (<= character nucleo-completion--max-unicode-codepoint)))
+           always (nucleo-completion--unicode-scalar-p character)))
 
 (defun nucleo-completion--make-pass-cache (pattern)
   "Keep PATTERN encoding constraints in effect through lazy highlighting.

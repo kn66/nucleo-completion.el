@@ -151,6 +151,15 @@ Even adding `completion--unquoted' can change the matched text."
               (snapshot (nucleo-completion--context-insertion-snapshot context)))
     (equal-including-properties snapshot table)))
 
+(defun nucleo-completion--literal-insertion-p (insertion pattern)
+  "Whether PATTERN still denotes the literal name in INSERTION.
+Icomplete previews the result with `non-essential' in `post-command-hook',
+before Emacs updates `last-command'.  A later TAB sees the command that
+actually preceded it, which distinguishes a repeat from retyped input."
+  (and insertion
+       (equal pattern (cdr insertion))
+       (eq (car insertion) (if non-essential this-command last-command))))
+
 (defun nucleo-completion--safe-extension-p (previous pattern candidates)
   "Return non-nil if extending PREVIOUS to PATTERN can reuse CANDIDATES.
 The Lisp subsequence filter cannot reproduce Nucleo's pattern operators
@@ -175,7 +184,12 @@ or Unicode normalization, and expanders can add matches as we type."
           (candidates (nucleo-completion--result-candidates result))
           (context (nucleo-completion--result-context result)))
       (if (string= pattern previous)
-          (nucleo-completion--copy-ranked-candidates candidates context)
+          (let ((inserted (nucleo-completion--result-literal-insertion result)))
+            ;; Once the inserted name was ranked literally, its saved rows
+            ;; cannot answer an operator query with the same spelling.
+            (when (or (not (equal previous (cdr inserted)))
+                      (nucleo-completion--literal-insertion-p inserted pattern))
+              (nucleo-completion--copy-ranked-candidates candidates context)))
         ;; Native ASCII matching ignores buffer-specific case pairs.
         ;; Use the same folding for the prefix check and the new terms.
         (with-case-table (if (and completion-ignore-case

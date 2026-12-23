@@ -261,10 +261,7 @@ initials or romaji letters."
   ;; Completion frontends may embed characters the module cannot read.
   (cl-map 'string
           (lambda (ch)
-            (if (or (> ch nucleo-completion--max-unicode-codepoint)
-                    (<= #xd800 ch #xdfff))
-                #xfffd
-              ch))
+            (if (nucleo-completion--unicode-scalar-p ch) ch #xfffd))
           candidate))
 
 (defun nucleo-completion--language-match (matcher candidate start)
