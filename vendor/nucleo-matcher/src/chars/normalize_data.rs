@@ -703,3 +703,8 @@ const DATA3: [(char, char); 15] = [
     ('\u{209C}', 't'), // LATIN SUBSCRIPT SMALL LETTER T
     ('\u{2184}', 'c'), // LATIN SMALL LETTER REVERSED C
 ];
+
+const DATA4: [(char, char); 2] = [
+    ('\u{2C65}', 'a'), // LATIN SMALL LETTER A WITH STROKE
+    ('\u{2C66}', 't'), // LATIN SMALL LETTER T WITH DIAGONAL STROKE
+];

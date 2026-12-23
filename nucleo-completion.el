@@ -238,7 +238,9 @@ ALLOW-NATIVE-SCAN is nil during interrupted completion and Lisp fallback."
      ;; An operator or normalization on either side needs the same matcher
      ;; as the original scan.  Never restart it after an interruption.
      ((and native
-           (or (string-match-p "[^[:ascii:]]" pattern)
+           (or (and completion-ignore-case
+                    (not (eq (current-case-table) (standard-case-table))))
+               (string-match-p "[^[:ascii:]]" pattern)
                (string-match-p "[^[:ascii:]]" common)
                (cl-some #'nucleo-completion--pattern-constraint-p
                         (nucleo-completion--terms pattern))))
@@ -251,6 +253,22 @@ ALLOW-NATIVE-SCAN is nil during interrupted completion and Lisp fallback."
           (let ((case-fold-search completion-ignore-case))
             (nucleo-completion--regexp-match-p
              (nucleo-completion--term-regexp-groups pattern) common)))))))
+
+(defun nucleo-completion--native-case-prefix (raw candidates allow-native-scan)
+  "Keep the folded prefix RAW only if Nucleo still matches all CANDIDATES.
+Emacs can know Unicode case pairs that Nucleo does not.  ASCII folding
+is shared, so only a longer Unicode prefix needs a scan.  Never start
+one during interrupted completion when ALLOW-NATIVE-SCAN is nil."
+  (let ((ascii-prefix (with-case-table ascii-case-table
+                        (try-completion "" candidates))))
+    (if (or (equal raw ascii-prefix)
+            (and allow-native-scan
+                 (nucleo-completion--unicode-string-p raw)
+                 (= (length candidates)
+                    (length (car (nucleo-completion--module-completion-results
+                                  "" raw candidates nil 0 nil))))))
+        raw
+      ascii-prefix)))
 
 (defun nucleo-completion--possible-emoji-prefix-p (text end)
   "Return non-nil if TEXT up to END might end inside an emoji.
@@ -377,38 +395,42 @@ matches exist."
                  nucleo-completion--saved-result) (cons this-command name)))
         result))
      (t
-      ;; Buffer-specific case pairs can extend the prefix past a native
-      ;; mismatch.  The table can extend it again during refinement, so
-      ;; use standard Unicode case pairs for both steps and validation.
-      (with-case-table (if (and completion-ignore-case
-                                (nucleo-completion--native-matcher-p))
-                           (standard-case-table)
-                         (current-case-table))
-        (let* ((fold-file-case (and completion-ignore-case
-                                    (nucleo-completion--file-completion-p table)))
-               ;; A folded prefix can borrow the first candidate's spelling.
-               ;; Insert only the part shared literally by every file name.
-               (raw (let ((completion-ignore-case
+      ;; Use standard case pairs to compute and refine the insertion.
+      ;; Validate the original query in the buffer's own case table,
+      ;; since mixed searches can rely on its additional case pairs.
+      (let* ((native-case (and completion-ignore-case
+                               (nucleo-completion--native-matcher-p)))
+             (case-table (if native-case (standard-case-table) (current-case-table)))
+             (fold-file-case (and completion-ignore-case
+                                  (nucleo-completion--file-completion-p table)))
+             ;; File names must share their spelling literally.
+             (raw (with-case-table case-table
+                    (let ((completion-ignore-case
                            (and completion-ignore-case (not fold-file-case))))
-                      (try-completion "" plain-candidates)))
-               (trim (and (stringp raw)
-                          (nucleo-completion--possible-emoji-prefix-p raw (length raw))))
-               (common (if trim
-                           (nucleo-completion--whole-emoji-prefix raw plain-candidates)
-                         raw)))
-          (if (and (stringp common)
-                   (or (> (length common) (length pattern))
-                       (and fold-file-case
-                            (not (string= common pattern))
-                            (string-equal-ignore-case common pattern)))
-                   (nucleo-completion--common-prefix-matches-p
-                    common pattern plain-candidates module-p))
-              (let ((result (nucleo-completion--insert-field prefix common suffix table)))
-                ;; Refinement could restore an ambiguous spelling or partial emoji.
-                (if (and (not fold-file-case) (= (length raw) (length common)))
-                    (nucleo-completion--refine-try-result result string point table pred)
-                  result))
-            (cons string point))))))))
+                      (try-completion "" plain-candidates))))
+             (shared (if (and native-case (not fold-file-case) (stringp raw)
+                              (> (length raw) (length pattern)))
+                         (nucleo-completion--native-case-prefix raw plain-candidates module-p)
+                       raw))
+             (common (if (and (stringp shared)
+                              (nucleo-completion--possible-emoji-prefix-p shared (length shared)))
+                         (nucleo-completion--whole-emoji-prefix shared plain-candidates)
+                       shared)))
+        (if (and (stringp common)
+                 (or (> (length common) (length pattern))
+                     (and fold-file-case
+                          (not (string= common pattern))
+                          (with-case-table case-table
+                            (string-equal-ignore-case common pattern))))
+                 (nucleo-completion--common-prefix-matches-p
+                  common pattern plain-candidates module-p))
+            (let ((result (nucleo-completion--insert-field prefix common suffix table)))
+              ;; Refinement could restore an unsafe case variant or partial emoji.
+              (if (and (not fold-file-case) (equal raw common))
+                  (with-case-table case-table
+                    (nucleo-completion--refine-try-result result string point table pred))
+                result))
+          (cons string point)))))))
 
 (defun nucleo-completion--rank-completions
     (prefix pattern table pred module-p expanded-regexp-p

@@ -11,11 +11,18 @@ ROOT = Path(__file__).resolve().parents[1]
 OUTPUT = ROOT / "vendor/nucleo-matcher/src/chars/normalize_data.rs"
 UNICODE_VERSION = "16.0.0"
 SNAPSHOT = ROOT / f"data/normalization-{UNICODE_VERSION}.txt"
-SNAPSHOT_SHA256 = "def44931c08976e41568ffbd158867a74d950acab270d2f79a5f97170977bccd"
+SNAPSHOT_SHA256 = "7e5a643c395280cb634c3bef7d7108dc0b3ffd9173c37e5b87029740aeff635b"
 
-# Keep the three lookup regions separate to avoid allocating dense
+# Keep the lookup regions separate to avoid allocating dense
 # tables for the large gaps between Unicode blocks.
-REGIONS = (range(0x00C0, 0x0370), range(0x1D00, 0x1F00), range(0x2070, 0x2185))
+REGIONS = (
+    range(0x00C0, 0x0370),
+    range(0x1D00, 0x1F00),
+    range(0x2070, 0x2185),
+    # Lowercase partners of Ⱥ and Ⱦ live in Latin Extended-C. Both cases
+    # need mappings so smart normalization recognizes a folded query.
+    range(0x2C65, 0x2C67),
+)
 
 # Nucleo also matches letters by shape. Unicode decomposition alone cannot
 # tell us that, for example, an open O or a sideways O should match O.
@@ -119,7 +126,7 @@ def unicode_letter(char, records):
                 return base
             return {"Ø": "O", "ø": "o", "ſ": "s"}.get(base)
 
-    if code <= 0x02AF and record.category in ("Lu", "Ll"):
+    if (code <= 0x02AF or 0x2C60 <= code <= 0x2C7F) and record.category in ("Lu", "Ll"):
         # Letters with a stroke or hook often have no decomposition.
         match = re.fullmatch(r"LATIN (CAPITAL|SMALL) LETTER ([A-Z]) WITH .+", name)
         if match:

@@ -37,6 +37,11 @@ const DATA3_END: u32 = DATA3[DATA3.len() - 1].0 as u32 + 1;
 const LEN3: usize = (DATA3_END - DATA3_START) as usize;
 static TABLE3: [char; LEN3] = generate_table(&DATA3);
 
+const DATA4_START: u32 = DATA4[0].0 as u32;
+const DATA4_END: u32 = DATA4[DATA4.len() - 1].0 as u32 + 1;
+const LEN4: usize = (DATA4_END - DATA4_START) as usize;
+static TABLE4: [char; LEN4] = generate_table(&DATA4);
+
 /// Normalizes a unicode character by converting latin characters
 /// which are variants of ASCII characters to their latin equivant.
 ///
@@ -49,7 +54,7 @@ static TABLE3: [char; LEN3] = generate_table(&DATA3);
 /// ```
 pub fn normalize(c: char) -> char {
     let i = c as u32;
-    if i < DATA1_START || i >= DATA3_END {
+    if i < DATA1_START || i >= DATA4_END {
         return c;
     }
     if i < DATA1_END {
@@ -64,5 +69,11 @@ pub fn normalize(c: char) -> char {
     if i < DATA3_START {
         return c;
     }
-    TABLE3[(i - DATA3_START) as usize]
+    if i < DATA3_END {
+        return TABLE3[(i - DATA3_START) as usize];
+    }
+    if i < DATA4_START {
+        return c;
+    }
+    TABLE4[(i - DATA4_START) as usize]
 }

@@ -134,7 +134,28 @@ mod tests {
     }
 
     #[test]
-    fn normalization_uses_mappings_from_all_three_tables() {
+    fn stroked_letters_keep_both_cases_in_case_insensitive_searches() {
+        let mut matcher = new_matcher();
+        for (upper, lower, plain) in [("Ⱥ", "ⱥ", "a"), ("Ⱦ", "ⱦ", "t")] {
+            for query in [upper, lower, plain] {
+                let pattern = Pattern::parse(query, CaseMatching::Ignore, Normalization::Smart);
+                for text in [upper, lower] {
+                    assert_eq!(
+                        matched_indices(&pattern, text, &mut matcher),
+                        Some(vec![0]),
+                        "{query:?} on {text:?}"
+                    );
+                }
+                if query != plain {
+                    assert_eq!(matched_indices(&pattern, plain, &mut matcher), None);
+                }
+            }
+            assert_native_match(upper, lower, None);
+        }
+    }
+
+    #[test]
+    fn normalization_uses_mappings_from_each_table() {
         use nucleo_matcher::chars::normalize;
 
         assert_eq!(normalize('ä'), 'a');
@@ -143,6 +164,7 @@ mod tests {
         assert_eq!(normalize('ỷ'), 'y');
         assert_eq!(normalize('ⁱ'), 'i');
         assert_eq!(normalize('⁴'), '⁴');
+        assert_eq!(normalize('ⱥ'), 'a');
     }
 
     #[test]

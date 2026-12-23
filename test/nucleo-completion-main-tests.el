@@ -472,6 +472,53 @@
                               (car result) table nil (cdr result))
                              before)))))))))
 
+(ert-deftest nucleo-completion-stroked-letter-repeat-test ()
+  "Case-insensitive completion still accepts an inserted stroked letter."
+  (skip-unless (nucleo-completion--module-ready-p))
+  (let ((completion-styles '(nucleo))
+        (completion-ignore-case t))
+    (dolist (name '("Ⱥ.txt" "Ⱦ.txt"))
+      (let* ((table (list name))
+             (first (completion-try-completion "txt" table nil 3)))
+        (should (equal first (cons name (length name))))
+        (should (eq t (completion-try-completion (car first) table nil (cdr first))))
+        (should (equal (completion-all-completions name table nil (length name))
+                       table))))))
+
+(ert-deftest nucleo-completion-unicode-case-prefix-test ()
+  "TAB preserves both candidates when Emacs knows a newer case pair."
+  (skip-unless (nucleo-completion--module-ready-p))
+  (with-temp-buffer
+    (let ((completion-styles '(nucleo))
+          (completion-ignore-case t)
+          (table '("aaƛ-1" "aaꟜ-2"))
+          (case-table (copy-case-table (standard-case-table))))
+      ;; Supply the Unicode 16 pair even on older Emacs versions.
+      (set-case-syntax-pair ?Ƛ ?ƛ case-table)
+      (set-case-table case-table)
+      (cl-letf (((symbol-function 'standard-case-table) (lambda () case-table)))
+        (let ((result (completion-try-completion "a" table nil 1)))
+          (should (equal result '("aa" . 2)))
+          (should (equal (completion-all-completions (car result) table nil (cdr result))
+                         table)))))))
+
+(ert-deftest nucleo-completion-mixed-case-prefix-test ()
+  "A mixed query keeps its buffer's case pairs when validating a prefix."
+  (skip-unless (nucleo-completion--module-ready-p))
+  (with-temp-buffer
+    (let ((completion-styles '(nucleo))
+          (completion-ignore-case t)
+          (nucleo-completion-languages '(japanese))
+          (table '("日本☃-example-1" "日本☃-example-2"))
+          (case-table (copy-case-table (standard-case-table))))
+      (set-case-syntax-pair ?☃ ?q case-table)
+      (set-case-table case-table)
+      (should (equal (completion-all-completions "nihon q" table nil 7) table))
+      (let ((result (completion-try-completion "nihon q" table nil 7)))
+        (should (equal result '("日本☃-example-" . 12)))
+        (should (equal (completion-all-completions (car result) table nil (cdr result))
+                       table))))))
+
 (ert-deftest nucleo-completion-try-native-case-prefix-test ()
   "Buffer-local case pairs must not narrow native matches after TAB."
   (skip-unless (nucleo-completion--module-ready-p))
