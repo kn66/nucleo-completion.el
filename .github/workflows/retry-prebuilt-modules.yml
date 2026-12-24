@@ -1,0 +1,40 @@
+name: retry-prebuilt-modules
+
+on:
+  workflow_run:
+    workflows: [prebuilt-modules]
+    branches: [main]
+    types: [completed]
+
+permissions:
+  actions: write
+  checks: read
+  contents: read
+
+jobs:
+  retry:
+    if: >-
+      github.event.workflow_run.conclusion == 'failure' &&
+      github.event.workflow_run.run_attempt <= 3 &&
+      github.event.workflow_run.head_repository.full_name == github.repository &&
+      github.event.workflow_run.path == '.github/workflows/prebuilt-modules.yml' &&
+      (github.event.workflow_run.event == 'push' || github.event.workflow_run.event == 'workflow_dispatch')
+    runs-on: ubuntu-latest
+    timeout-minutes: 240
+    concurrency:
+      group: retry-prebuilt-modules-${{ github.event.workflow_run.id }}
+      cancel-in-progress: false
+    steps:
+      # Use the trusted default branch commit, never the triggering run's checkout.
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
+      - name: Retry only hosted runner allocation failures
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RUN_ID: ${{ github.event.workflow_run.id }}
+          RUN_ATTEMPT: ${{ github.event.workflow_run.run_attempt }}
+        run: python3 .github/scripts/retry_modules.py

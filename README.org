@@ -310,6 +310,17 @@ an incomplete public release.  Publication is serialized per version, and tags
 are checked against the built commit.  Automatic runs skip a version whose tag
 already names another commit; manual runs report the mismatch.
 
+If GitHub cannot assign a hosted runner, ~retry-prebuilt-modules~ retries
+the failed jobs and their dependents.  It waits 10, 30 and 60 minutes after
+attempts 1, 2 and 3 respectively.  Manual reruns count toward this limit.
+The retry job runs on Ubuntu during these waits.  Cancel it to stop pending
+retries.  A newer commit on ~main~ or a new attempt supersedes the old one.
+
+Every unsuccessful job other than a skipped job must have no assigned
+runner and a GitHub error confirming runner allocation failure.  Build
+errors, test failures and manual cancellations do not trigger retries.
+The release still requires all four platform checks.
+
 You can also run the same workflow manually with the matching tag to retry a
 release.  Each build retains an Actions artifact named
 ~nucleo-completion-<target-triple>~.  Open the ~prebuilt-modules~ run under the

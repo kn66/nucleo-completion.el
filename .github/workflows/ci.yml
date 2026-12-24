@@ -29,6 +29,9 @@ jobs:
           python3 data/generate-normalization.py --check
           python3 -m unittest discover -s test -p 'normalization_tests.py'
 
+      - name: Test module retry policy
+        run: python3 -m unittest discover -s test -p 'retry_modules_tests.py'
+
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy
