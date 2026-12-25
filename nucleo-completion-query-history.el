@@ -109,11 +109,11 @@ Capture the ranked field before the UI replaces it with the selection."
   "Learning targets for one completion-in-region invocation.
 LISTING is the ranking behind a selection.  INSERTION is the proposed
 expanded text paired with the ranking that produced it, if available.
-PENDING-CONFIRMATION pairs the reason (exact or expansion) with the
+PENDING-CHECK pairs the reason (exact or expansion) with the
 text a frontend may immediately recheck without offering a selection.
 CORFU-CHOICE pairs the selected text with the listing it came from.
 It survives the continuation probe that follows insertion by TAB."
-  buffer table listing insertion pending-confirmation corfu-choice)
+  buffer table listing insertion pending-check corfu-choice)
 
 (defun nucleo-completion--automatic-confirmation-p (ranked input pending)
   "Whether RANKED for INPUT is an immediate recheck of PENDING."
@@ -138,8 +138,8 @@ selection or newly typed text.  Wait for a fresh ranking in that case."
   (let* ((interrupted (eq request 'interrupted-try))
          (ranked (and completion (not interrupted) (nucleo-completion--ranked-query input))))
     (if (eq request 'list)
-        (let ((pending (nucleo-completion--region-session-pending-confirmation session)))
-          (setf (nucleo-completion--region-session-pending-confirmation session) nil
+        (let ((pending (nucleo-completion--region-session-pending-check session)))
+          (setf (nucleo-completion--region-session-pending-check session) nil
                 (nucleo-completion--region-session-corfu-choice session) nil
                 (nucleo-completion--region-session-insertion session) nil
                 (nucleo-completion--region-session-listing session)
@@ -156,7 +156,7 @@ selection or newly typed text.  Wait for a fresh ranking in that case."
              (expanded (and text (not (equal text input)))))
         ;; An exact match (t) may prompt an automatic lookup, but it
         ;; supplies no insertion to learn from.
-        (setf (nucleo-completion--region-session-pending-confirmation session)
+        (setf (nucleo-completion--region-session-pending-check session)
               (cond ((eq completion t) (cons 'exact input))
                     ((and text (or expanded interrupted)) (cons 'expansion text)))
               (nucleo-completion--region-session-insertion session)
@@ -215,7 +215,7 @@ teardown, so the original exit callback can still run in every case."
       ;; With corfu-on-exact-match set to show, the same lookup happens
       ;; later for the popup.  Its selection is explicit, even for one row.
       (prog1 (funcall complete start end table pred)
-        (setf (nucleo-completion--region-session-pending-confirmation session) nil)))))
+        (setf (nucleo-completion--region-session-pending-check session) nil)))))
 
 (defun nucleo-completion--capture-region-query (request input table completion)
   "Route REQUEST for INPUT and TABLE to its session and return COMPLETION."
