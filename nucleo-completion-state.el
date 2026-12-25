@@ -19,6 +19,10 @@
 (require 'nucleo-completion-highlight)
 
 (defvar completion-regexp-list)
+(defvar nucleo-completion-query-history-mode)
+(declare-function nucleo-completion--make-query-key "nucleo-completion-query-history"
+                  (prefix pattern table pred))
+(declare-function nucleo-completion--learned-choice "nucleo-completion-query-history" (key))
 
 (defvar-local nucleo-completion--filtering-p nil
   "Non-nil while Nucleo is actively filtering completion candidates.")
@@ -31,10 +35,15 @@
 (defvar-local nucleo-completion--saved-result nil
   "Last completed result available for interrupted completion in this buffer.")
 
+(defvar-local nucleo-completion--current-query-key nil
+  "Learning key of the current request, including interrupted requests.
+The saved ranking can belong to a different category even when its
+candidates and their order are still reusable.")
+
 (cl-defstruct (nucleo-completion--context
                (:constructor nucleo-completion--make-context))
   "Source and filtering settings for an interrupt-reusable result."
-  table predicate settings insertion-snapshot)
+  table predicate settings insertion-snapshot query-key choice)
 
 (defconst nucleo-completion--insertion-snapshot-limit 256
   "Maximum number of strings to save for interrupted insertion.")
@@ -55,6 +64,13 @@ reuse their ranked candidates for display."
                                     (not (nucleo-completion--string-properties-p item))))))
     (mapcar #'substring-no-properties table)))
 
+(defun nucleo-completion--query-history-active-p ()
+  "Return non-nil when state can consult the learning module.
+Query history depends on state and can be unloaded independently,
+leaving both the mode variable and lookup functions undefined."
+  (and (bound-and-true-p nucleo-completion-query-history-mode)
+       (featurep 'nucleo-completion-query-history)))
+
 (defun nucleo-completion--filter-settings (regexp-list native-p)
   "Snapshot REGEXP-LIST, NATIVE-P and settings affecting matches or order.
 Compare these values together.  Only the source and predicate need
@@ -70,15 +86,19 @@ identity checks, and only insertion needs a copy of the table."
         (nucleo-completion--migemo-dictionaries)
         (nucleo-completion--regexp-minimum-term-length)
         nucleo-completion-sort-ties-by-history
+        (nucleo-completion--query-history-active-p)
         nucleo-completion-sort-ties-by-length
         nucleo-completion-sort-ties-alphabetically
         nucleo-completion-regexp-only-match-priority))
 
-(defun nucleo-completion--completion-context (table pred regexp-list)
-  "Save TABLE, PRED and filtering settings including REGEXP-LIST."
+(defun nucleo-completion--completion-context (table pred regexp-list &optional query-key)
+  "Save TABLE, PRED, REGEXP-LIST and the preference for QUERY-KEY."
   (let ((native-p (nucleo-completion--native-matcher-p)))
     (nucleo-completion--make-context
      :table table :predicate pred
+     :query-key query-key
+     :choice (and query-key (nucleo-completion--query-history-active-p)
+                  (nucleo-completion--learned-choice query-key))
      ;; Even with unchanged candidates and settings, external regexps
      ;; can depend on the buffer's mutable syntax table.  Lisp and mixed
      ;; language matching can also depend on its case table.
@@ -99,6 +119,11 @@ candidates from a different completion source."
   (and (nucleo-completion--context-p context)
        (eq (nucleo-completion--context-table context) table)
        (eq (nucleo-completion--context-predicate context) pred)
+       (let ((key (nucleo-completion--context-query-key context)))
+         (or (null key)
+             (and (nucleo-completion--query-history-active-p)
+                  (equal (nucleo-completion--context-choice context)
+                         (nucleo-completion--learned-choice key)))))
        (equal (nucleo-completion--context-settings context)
               (or settings
                   (nucleo-completion--filter-settings
@@ -127,12 +152,14 @@ when repeating COMMAND should keep NAME literal despite operators."
          :candidates (nucleo-completion--copy-ranked-candidates all context)
          :context context :base-size base-size :top-info top-info
          :literal-insertion literal-insertion)
+        nucleo-completion--current-query-key (nucleo-completion--context-query-key context)
         nucleo-completion--filtering-p (not (string-empty-p needle))))
 
 (defun nucleo-completion--reset-completion-state (&optional filtering-p)
   "Discard the saved result and lazy highlights.
 Keep FILTERING-P active when Flex succeeded without ranking candidates."
   (setq nucleo-completion--saved-result nil
+        nucleo-completion--current-query-key nil
         nucleo-completion--filtering-p filtering-p)
   (nucleo-completion--clear-lazy-highlight))
 
@@ -174,22 +201,33 @@ or Unicode normalization, and expanders can add matches as we type."
 
 (defun nucleo-completion--interrupted-candidates (result prefix pattern table pred)
   "Return candidates in RESULT reusable for PREFIX, PATTERN, TABLE and PRED."
+  (setq nucleo-completion--current-query-key nil)
   (when (and (equal prefix (nucleo-completion--result-prefix result))
              (not (string-empty-p pattern))
              (not (nucleo-completion--flex-nospace-p pattern))
              (nucleo-completion--completion-context-matches-p
               (nucleo-completion--result-context result)
               table pred completion-regexp-list))
-    (let ((previous (nucleo-completion--result-pattern result))
-          (candidates (nucleo-completion--result-candidates result))
-          (context (nucleo-completion--result-context result)))
-      (if (string= pattern previous)
-          (let ((inserted (nucleo-completion--result-literal-insertion result)))
-            ;; Once the inserted name was ranked literally, its saved rows
-            ;; cannot answer an operator query with the same spelling.
-            (when (or (not (equal previous (cdr inserted)))
-                      (nucleo-completion--literal-insertion-p inserted pattern))
-              (nucleo-completion--copy-ranked-candidates candidates context)))
+    ;; Ask for metadata only after checking the source.  Display needs
+    ;; the same preference, while learning requires the full key to match.
+    (let* ((context (nucleo-completion--result-context result))
+           (previous (nucleo-completion--result-pattern result))
+           (candidates (nucleo-completion--result-candidates result))
+           (key (and (nucleo-completion--query-history-active-p)
+                     (nucleo-completion--make-query-key prefix pattern table pred))))
+      (cond
+       ((not (equal (nucleo-completion--context-choice context)
+                    (and key (nucleo-completion--learned-choice key))))
+        nil)
+       ((string= pattern previous)
+        (setq nucleo-completion--current-query-key key)
+        (let ((inserted (nucleo-completion--result-literal-insertion result)))
+          ;; Once the inserted name was ranked literally, its saved rows
+          ;; cannot answer an operator query with the same spelling.
+          (when (or (not (equal previous (cdr inserted)))
+                    (nucleo-completion--literal-insertion-p inserted pattern))
+            (nucleo-completion--copy-ranked-candidates candidates context))))
+       (t
         ;; Native ASCII matching ignores buffer-specific case pairs.
         ;; Use the same folding for the prefix check and the new terms.
         (with-case-table (if (and completion-ignore-case
@@ -205,7 +243,7 @@ or Unicode normalization, and expanders can add matches as we type."
                                              term candidate))
                        collect (if (nucleo-completion--context-insertion-snapshot context)
                                    (copy-sequence candidate)
-                                 candidate)))))))))
+                                 candidate))))))))))
 
 (provide 'nucleo-completion-state)
 ;;; nucleo-completion-state.el ends here

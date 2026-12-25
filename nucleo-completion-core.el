@@ -13,6 +13,18 @@
 (require 'subr-x)
 (require 'nucleo-completion-loader)
 
+(declare-function completion-pcm--filename-try-filter "minibuffer" (all))
+
+(defun nucleo-completion--insertion-candidates (candidates)
+  "Apply Emacs file insertion rules to CANDIDATES, preserving properties.
+Keep the full ranking for display.  Insertion and automatic confirmation
+must agree on which rows survive ignored extensions, including the case
+where Emacs keeps all rows because every file would be ignored."
+  (if (and minibuffer-completing-file-name
+           (fboundp 'completion-pcm--filename-try-filter))
+      (completion-pcm--filename-try-filter candidates)
+    candidates))
+
 (defconst nucleo-completion--max-unicode-codepoint #x10FFFF
   "Highest character that the Rust module can encode as UTF-8.
 Frontends like Consult append \"tofu\" disambiguation characters

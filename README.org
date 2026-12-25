@@ -69,17 +69,18 @@ For a manual installation, keep the package's Lisp files in the same directory.
 Load ~nucleo-completion.el~ to register the style and initialize the Rust
 module.  The package loads its dependencies automatically.
 
-| Lisp file                       | Responsibility                                      |
-|---------------------------------+-----------------------------------------------------|
-| ~nucleo-completion-loader.el~    | Locate the Rust module and check compatibility       |
-| ~nucleo-completion-core.el~      | Parse terms, cache computations and validate strings |
-| ~nucleo-completion-language.el~  | Expand terms using language and regexp matchers      |
-| ~nucleo-completion-match.el~     | Build match groups shared by the Lisp and Rust scans |
-| ~nucleo-completion-ranking.el~   | Assign scores and order candidates                   |
-| ~nucleo-completion-native.el~    | Call the Rust matcher and restore candidate strings  |
-| ~nucleo-completion-filter.el~    | Select a scan and filter candidates                  |
-| ~nucleo-completion-highlight.el~ | Highlight matching text                              |
-| ~nucleo-completion-state.el~     | Track completion state and reuse interrupted results |
+| Lisp file                            | Responsibility                                        |
+|--------------------------------------+-------------------------------------------------------|
+| ~nucleo-completion-loader.el~        | Locate the Rust module and check compatibility        |
+| ~nucleo-completion-core.el~          | Parse terms, cache computations and validate strings  |
+| ~nucleo-completion-language.el~      | Expand terms using language and regexp matchers       |
+| ~nucleo-completion-match.el~         | Build match groups shared by the Lisp and Rust scans  |
+| ~nucleo-completion-ranking.el~       | Assign scores and order candidates                    |
+| ~nucleo-completion-native.el~        | Call the Rust matcher and restore candidate strings   |
+| ~nucleo-completion-filter.el~        | Select a scan and filter candidates                   |
+| ~nucleo-completion-highlight.el~     | Highlight matching text                               |
+| ~nucleo-completion-state.el~         | Track completion state and reuse interrupted results  |
+| ~nucleo-completion-query-history.el~ | Learn and promote selections for each input           |
 
 Emacs loads ~nucleo-completion-install.el~ and ~nucleo-completion-isearch.el~
 on demand.  If you use a local checkout without generated autoloads, load
@@ -191,7 +192,7 @@ To pin a release, set ~nucleo-completion-module-release-tag~ to a tag string
 before installing:
 
 #+begin_src emacs-lisp
-  (setq nucleo-completion-module-release-tag "v0.1.24")
+  (setq nucleo-completion-module-release-tag "v0.1.25")
 #+end_src
 
 Among installed releases, Emacs searches only the configured directory.
@@ -275,6 +276,19 @@ file.  Tests for the completion style and package lifecycle live in
 ~test/nucleo-completion-test-helper.el~.  When adding a suite, require it
 from ~test/nucleo-completion-tests.el~ so CI runs it.
 
+The optional Corfu integration tests run when ~corfu~ is on ~load-path~.
+They exercise the real insertion and exit commands in batch Emacs without
+drawing a popup.  To run them separately, point ~-L~ at your installed
+Corfu directory and add its dependencies to ~load-path~ if needed.
+
+#+begin_src sh
+  emacs -Q --batch -L /path/to/corfu -L test \
+    -l corfu -l nucleo-completion-corfu-tests -f ert-run-tests-batch-and-exit
+#+end_src
+
+These tests use Corfu internals and have been checked with Corfu 2.16.
+The operator test also requires the Rust module.
+
 CI installs the minimum supported Emacs 29.1 explicitly and also tests a newer distribution version.
 Both jobs run ERT first with the Lisp fallback and then with the Rust module.
 
@@ -292,7 +306,7 @@ automatically after every push to ~main~.  It builds modules named
 
 After validation and all four platform-specific load checks succeed, the
 workflow automatically publishes a GitHub Release named after the Cargo package
-version, for example ~v0.1.24~.  The release includes the four modules, their
+version, for example ~v0.1.25~.  The release includes the four modules, their
 checksums, and license notices.  The module installer downloads these published
 Release assets, so no manual release step is needed for a new package version.
 
@@ -452,9 +466,9 @@ optionally refine candidates with the same Nucleo score:
   (setq nucleo-completion-sort-ties-alphabetically t)
 #+end_src
 
-When all options are enabled, candidates are ordered by Nucleo score, then
-history rank, then length, then alphabetical order.  Different Nucleo scores
-are not reordered.  History sorting affects minibuffer completion with an
+When the options above are enabled, candidates are ordered by Nucleo score, then
+history rank, then length, then alphabetical order.  These tie-breakers
+never override a higher score.  History sorting affects minibuffer completion with an
 active history variable and ordinary buffer completion when ~corfu-history-mode~
 is enabled and ~corfu-history~ is available.
 
@@ -462,10 +476,66 @@ When the Rust module is unavailable, the Emacs Lisp fallback treats every match
 as equal-scoring and applies the same history, length, and alphabetical
 tie-breakers to the filtered candidates.
 
-** Corfu Sorting
+** Learn a selection for each input
 
-When using Corfu, keep ~corfu-sort-override-function~ nil if you want to
-preserve Nucleo's score order:
+#+begin_src emacs-lisp
+  (require 'nucleo-completion)
+  (nucleo-completion-query-history-mode 1)
+#+end_src
+
+If you type ~ms~ and select ~magit-stash~, Nucleo ranks
+~magit-stash~ first the next time you type ~ms~, even if another match
+has a higher Nucleo score.  Typing ~msta~ has its own history.
+If the learned choice no longer matches or is unavailable, the usual
+ranking applies.  Selecting a candidate identical to the input clears
+the preference for that input alone.  Empty input leaves the history
+unchanged.  Nucleo skips learning when an interrupted search reuses
+results from a shorter input or when an insertion attempt is interrupted.
+A fresh candidate list allows learning to resume.
+
+This mode works independently of ~nucleo-completion-sort-ties-by-history~.
+It moves only the learned match to the front, ahead of the minibuffer
+default and any language-only matches.  All other candidates keep their
+relative order.  Ordinary history and the minibuffer default still break
+score ties only.  Highlighting uses the original scores.
+
+This optional global mode observes ~completing-read~ and
+~completion-in-region~.  It learns only a candidate returned by the
+minibuffer or reported as ~finished~ to the region's ~:exit-function~.
+The original callback still runs.  A frontend that bypasses these entry
+points, such as Corfu automatic popup, can use existing choices but does
+not teach the mode.  If completion expands a common prefix before showing
+the list, the key is the expanded input used to rank the list.
+Corfu's automatic confirmation preserves the preference.  This includes
+an initial exact match with several same-name overloads and a match
+confirmed as you type with ~corfu-on-exact-match~ set to ~insert~.
+Corfu learns when you insert a selected row with RET or TAB.  Selecting
+the exact match clears its preference, even if it is the only row.
+Pressing TAB at the prompt with no row selected leaves the preference
+unchanged.  Both keys use the input that produced the displayed list.
+
+Keys include the completion category, field prefix (such as a directory),
+and exact input of 1 to 64 characters.  Minibuffers also use the history
+variable, and ordinary buffers use the major mode.  Sources sharing all
+these values share choices.  Minibuffers that disable history with ~t~
+are excluded.  The mode stores at most 200 choices in memory and does
+not configure Savehist.  To clear them, evaluate
+~(setq nucleo-completion-query-history nil)~.
+
+** Corfu and Vertico Sorting
+
+The order above is the order Nucleo returns.  Frontends can move
+candidates after sorting, so the first displayed candidate can differ
+from the learned choice.
+
+- Corfu can move prefix matches ahead of fuzzy matches.  For example,
+  with input ~alp~, Corfu can show ~alpa~ before a learned ~zigalpz~.
+- Vertico can move the minibuffer default ahead of a learned choice.
+  Both frontends can also give priority to exact matches and matching
+  directory names.
+
+To avoid an additional sort in Corfu, keep ~corfu-sort-override-function~
+nil.  This still allows Corfu to move prefix and exact matches forward.
 
 #+begin_src emacs-lisp
   (setq corfu-sort-override-function nil)
@@ -863,6 +933,10 @@ After rebuilding the module, restart graphical Emacs and check:
 - Enable history tie sorting in a minibuffer and in a Corfu buffer with
   ~corfu-history-mode~.  Check that recent equal-score candidates come first,
   including after changing the minibuffer default or completion prefix.
+- Enable ~nucleo-completion-query-history-mode~ and select a lower-scoring
+  match that the frontend will not reorder.  Repeat the same input and
+  check that the selection comes first with its original score band.
+  Change the input and check that the previous choice loses priority.
 - Combine history sorting and language search with at least 4,096 candidates.
   Cycle through ~before~, ~after~, and ~non-ascii~ language-only priorities,
   with score bands and lazy highlighting both enabled and disabled.  Check

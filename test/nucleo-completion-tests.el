@@ -19,6 +19,8 @@
 (require 'nucleo-completion-main-tests)
 (require 'nucleo-completion-match-tests)
 (require 'nucleo-completion-native-tests)
+(require 'nucleo-completion-query-history-tests)
+(require 'nucleo-completion-corfu-tests)
 (require 'nucleo-completion-ranking-tests)
 (require 'nucleo-completion-state-tests)
 

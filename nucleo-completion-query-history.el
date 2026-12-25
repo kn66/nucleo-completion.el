@@ -1,0 +1,266 @@
+;;; nucleo-completion-query-history.el --- Learn selections by input  -*- lexical-binding: t -*-
+
+;; Copyright (C) 2026
+;; SPDX-License-Identifier: GPL-3.0-or-later
+
+;;; Commentary:
+
+;; Associate a selection with the ranking displayed before insertion.
+;; Minibuffers return a value directly.  Region completion can instead
+;; finish in a later command, after several intermediate rankings.
+
+;;; Code:
+
+(require 'cl-lib)
+(require 'subr-x)
+(require 'nucleo-completion-core)
+(require 'nucleo-completion-state)
+
+(defvar corfu--index)
+(defvar corfu--base)
+(defvar corfu--candidates)
+
+(defvar nucleo-completion-query-history nil
+  "Recent pairs of completion keys and selected candidate names.")
+
+(defun nucleo-completion--make-query-key (prefix pattern table pred)
+  "Identify PATTERN under PREFIX by source and category of TABLE and PRED."
+  (when (and (not (string-empty-p pattern)) (<= (length pattern) 64)
+             (not (and (minibufferp) (eq minibuffer-history-variable t))))
+    (list (if (minibufferp) 'minibuffer 'buffer)
+          (if (minibufferp) minibuffer-history-variable major-mode)
+          (completion-metadata-get
+           (completion-metadata (concat prefix pattern) table pred) 'category)
+          (substring-no-properties prefix)
+          (substring-no-properties pattern))))
+
+(defun nucleo-completion--learned-choice (key)
+  "Look up KEY without retaining the rest of the history in a snapshot."
+  (and key (cdr (assoc key nucleo-completion-query-history))))
+
+(defun nucleo-completion--promote-choice (choice matches)
+  "Move the first live match for CHOICE to the front of MATCHES.
+Keep its text properties and any duplicate rows.  MATCHES may share
+list cells with the completion table."
+  (let ((index (and choice (cl-position choice matches :test #'equal))))
+    (if (or (null index) (zerop index))
+        matches
+      (let ((tail (nthcdr index matches)))
+        (cons (car tail) (nconc (take index matches) (cdr tail)))))))
+
+(defun nucleo-completion--remember-choice (result value)
+  "Remember the selected candidate VALUE from RESULT.
+Selecting the input itself clears its previous preference."
+  (when-let* ((nucleo-completion-query-history-mode)
+              (result)
+              (context (nucleo-completion--result-context result))
+              (key (nucleo-completion--context-query-key context))
+              (prefix (nucleo-completion--result-prefix result))
+              ((stringp value))
+              ((string-prefix-p prefix value))
+              (choice (substring-no-properties value (length prefix)))
+              ((member choice (nucleo-completion--result-candidates result))))
+    (let ((others (cl-remove key nucleo-completion-query-history
+                             :key #'car :test #'equal)))
+      (setq nucleo-completion-query-history
+            (if (equal choice (nucleo-completion--result-pattern result))
+                others
+              (cons (cons key choice) (seq-take others 199)))))))
+
+(defun nucleo-completion--ranked-query (input)
+  "Return the saved ranking only if it describes the entire INPUT.
+An interrupted extension can display rows from a shorter query, but
+that query must never learn the selection made for the longer input."
+  (let ((result nucleo-completion--saved-result))
+    (and result
+         nucleo-completion--current-query-key
+         (equal nucleo-completion--current-query-key
+                (nucleo-completion--context-query-key (nucleo-completion--result-context result)))
+         (equal input (concat (nucleo-completion--result-prefix result)
+                              (nucleo-completion--result-pattern result)))
+         result)))
+
+(defvar nucleo-completion--query-history-generation (make-symbol "query-history")
+  "Identity shared by completion sessions until learning is disabled.
+Frontends can retain an exit callback across an unload and reload.")
+
+(defun nucleo-completion--read-query (read-function &rest args)
+  "Learn from a normal return of READ-FUNCTION with ARGS.
+Capture the ranked field before the UI replaces it with the selection."
+  (let* ((generation nucleo-completion--query-history-generation)
+         result
+         ;; Both the local hook and this advice can outlive the module.
+         (capture (lambda ()
+                    (when (eq generation (bound-and-true-p
+                                          nucleo-completion--query-history-generation))
+                      (setq result (nucleo-completion--ranked-query
+                                    (minibuffer-contents-no-properties))))))
+         (value (minibuffer-with-setup-hook
+                    ;; Vertico may finish a pending update in its default-depth
+                    ;; prepare hook when the last character and RET arrive together.
+                    (lambda () (add-hook 'pre-command-hook capture 90 t))
+                  (apply read-function args))))
+    (when (eq generation (bound-and-true-p nucleo-completion--query-history-generation))
+      (nucleo-completion--remember-choice result value))
+    value))
+
+(cl-defstruct (nucleo-completion--region-session
+               (:constructor nucleo-completion--make-region-session))
+  "Learning targets for one completion-in-region invocation.
+LISTING is the ranking behind a selection.  INSERTION is the proposed
+expanded text paired with the ranking that produced it, if available.
+PENDING-CONFIRMATION pairs the reason (exact or expansion) with the
+text a frontend may immediately recheck without offering a selection.
+CORFU-CHOICE pairs the selected text with the listing it came from.
+It survives the continuation probe that follows insertion by TAB."
+  buffer table listing insertion pending-confirmation corfu-choice)
+
+(defun nucleo-completion--automatic-confirmation-p (ranked input pending)
+  "Whether RANKED for INPUT is an immediate recheck of PENDING."
+  (when (and ranked pending (equal input (cdr pending)))
+    (pcase (car pending)
+      ;; After try-completion returns t, Corfu fetches rows solely to
+      ;; restore properties, even if several overloads share the name.
+      ('exact t)
+      ;; After expansion Corfu offers distinct overloads for selection.
+      ('expansion
+       (let ((rows (nucleo-completion--insertion-candidates
+                    (nucleo-completion--result-candidates ranked))))
+         (and rows
+              (equal (car rows) (nucleo-completion--result-pattern ranked))
+              (cl-loop for row in (cdr rows)
+                       always (equal-including-properties (car rows) row))))))))
+
+(defun nucleo-completion--update-region-session (session request input completion)
+  "Update SESSION after REQUEST on INPUT returns COMPLETION.
+An interrupted insertion cannot establish whether the input is a
+selection or newly typed text.  Wait for a fresh ranking in that case."
+  (let* ((interrupted (eq request 'interrupted-try))
+         (ranked (and completion (not interrupted) (nucleo-completion--ranked-query input))))
+    (if (eq request 'list)
+        (let ((pending (nucleo-completion--region-session-pending-confirmation session)))
+          (setf (nucleo-completion--region-session-pending-confirmation session) nil
+                (nucleo-completion--region-session-corfu-choice session) nil
+                (nucleo-completion--region-session-insertion session) nil
+                (nucleo-completion--region-session-listing session)
+                (unless (nucleo-completion--automatic-confirmation-p ranked input pending)
+                  ranked)))
+      ;; A literal name such as "foo$" may not match itself as a new
+      ;; pattern.  A normal miss on that probe leaves the selection valid.
+      (when-let* ((choice (nucleo-completion--region-session-corfu-choice session))
+                  ((or interrupted (not (equal input (car choice))))))
+        (setf (nucleo-completion--region-session-corfu-choice session) nil))
+      (when (or interrupted (null completion))
+        (setf (nucleo-completion--region-session-listing session) nil))
+      (let* ((text (if (eq completion t) input (car-safe completion)))
+             (expanded (and text (not (equal text input)))))
+        ;; An exact match (t) may prompt an automatic lookup, but it
+        ;; supplies no insertion to learn from.
+        (setf (nucleo-completion--region-session-pending-confirmation session)
+              (cond ((eq completion t) (cons 'exact input))
+                    ((and text (or expanded interrupted)) (cons 'expansion text)))
+              (nucleo-completion--region-session-insertion session)
+              (and expanded ranked (cons text ranked)))))))
+
+(defun nucleo-completion--corfu-insert (status)
+  "Save the selected row and its ranking before Corfu resets its index.
+RET finishes inside the insertion.  TAB passes nil as STATUS and
+checks for further completions before reporting the selection."
+  (when-let* (((memq status '(nil finished)))
+              (session (plist-get (nth 4 completion-in-region--data) :nucleo-session))
+              (listing (nucleo-completion--region-session-listing session))
+              ((>= corfu--index 0))
+              (row (nth corfu--index corfu--candidates)))
+    (setf (nucleo-completion--region-session-corfu-choice session)
+          (cons (concat corfu--base row) listing))))
+
+(defun nucleo-completion--corfu-exit (value status _candidates)
+  "Accept a finished Corfu VALUE only if it came from a selected row.
+Refresh, prompt TAB and initial confirmation can all report the same
+STATUS as a selection.  Corfu restores the session properties after
+teardown, so the original exit callback can still run in every case."
+  (when-let* (((eq status 'finished))
+              (session (plist-get completion-extra-properties :nucleo-session)))
+    (let ((choice (nucleo-completion--region-session-corfu-choice session)))
+      ;; Only the selected ranking can teach the shared exit callback.
+      (setf (nucleo-completion--region-session-corfu-choice session) nil
+            (nucleo-completion--region-session-insertion session) nil
+            (nucleo-completion--region-session-listing session)
+            (and choice (equal value (car choice)) (cdr choice))))))
+
+(defun nucleo-completion--region-query (complete start end table &optional pred)
+  "Observe finished selections from COMPLETE for START, END, TABLE and PRED."
+  (if (minibufferp)
+      (funcall complete start end table pred)
+    (let* ((exit (plist-get completion-extra-properties :exit-function))
+           (generation nucleo-completion--query-history-generation)
+           (session (nucleo-completion--make-region-session
+                     :buffer (current-buffer) :table table))
+           (finish (lambda (value status)
+                     ;; Check the lifetime before accessing even the session
+                     ;; fields, since unloading removes their accessors too.
+                     (when (and (eq status 'finished)
+                                (eq generation (bound-and-true-p
+                                                nucleo-completion--query-history-generation)))
+                       (let ((insertion (nucleo-completion--region-session-insertion session)))
+                         (nucleo-completion--remember-choice
+                          (if (and insertion (equal value (car insertion)))
+                              (cdr insertion)
+                            (nucleo-completion--region-session-listing session))
+                          value)))
+                     (when exit (funcall exit value status))))
+           (props (plist-put (copy-sequence completion-extra-properties)
+                             :exit-function finish))
+           (completion-extra-properties (plist-put props :nucleo-session session)))
+      ;; With corfu-on-exact-match set to show, the same lookup happens
+      ;; later for the popup.  Its selection is explicit, even for one row.
+      (prog1 (funcall complete start end table pred)
+        (setf (nucleo-completion--region-session-pending-confirmation session) nil)))))
+
+(defun nucleo-completion--capture-region-query (request input table completion)
+  "Route REQUEST for INPUT and TABLE to its session and return COMPLETION."
+  (when (and nucleo-completion-query-history-mode (not (minibufferp)))
+    (let ((session (plist-get completion-extra-properties :nucleo-session)))
+      ;; Corfu retains the properties for later updates outside the initial
+      ;; call.  Ignore unrelated rankings while its popup is still active.
+      (when (and (not session) (bound-and-true-p completion-in-region-mode))
+        (pcase completion-in-region--data
+          (`(,beg ,end ,source ,_ ,props . ,_)
+           (when (and (eq source table) (markerp end)
+                      (eq (marker-buffer end) (current-buffer))
+                      (<= (point-min) beg end (point-max))
+                      (equal input (buffer-substring-no-properties beg end)))
+             (setq session (plist-get props :nucleo-session))))))
+      (when (and session
+                 (eq (current-buffer) (nucleo-completion--region-session-buffer session))
+                 (eq table (nucleo-completion--region-session-table session)))
+        (nucleo-completion--update-region-session session request input completion))))
+  completion)
+
+;;;###autoload
+(define-minor-mode nucleo-completion-query-history-mode
+  "Put the last selection for each input first whenever it still matches.
+Use the active minibuffer history or major mode, category and field
+prefix to separate sources.  Keep up to 200 choices in memory."
+  :global t :group 'nucleo-completion
+  (if nucleo-completion-query-history-mode
+      (progn
+        (advice-add 'completing-read :around #'nucleo-completion--read-query)
+        (advice-add 'completion-in-region :around #'nucleo-completion--region-query)
+        ;; Advice on an undefined function stays pending until Corfu loads.
+        (advice-add 'corfu--insert :before #'nucleo-completion--corfu-insert)
+        (advice-add 'corfu--exit-function :before #'nucleo-completion--corfu-exit))
+    (setq nucleo-completion--query-history-generation (make-symbol "query-history"))
+    (advice-remove 'corfu--insert #'nucleo-completion--corfu-insert)
+    (advice-remove 'corfu--exit-function #'nucleo-completion--corfu-exit)
+    (advice-remove 'completing-read #'nucleo-completion--read-query)
+    (advice-remove 'completion-in-region #'nucleo-completion--region-query)))
+
+(defun nucleo-completion-query-history-unload-function ()
+  "Remove learning advice before unloading query history."
+  (when nucleo-completion-query-history-mode
+    (nucleo-completion-query-history-mode -1))
+  nil)
+
+(provide 'nucleo-completion-query-history)
+;;; nucleo-completion-query-history.el ends here

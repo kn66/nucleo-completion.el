@@ -4,7 +4,7 @@
 
 ;; Author: Nobu <https://github.com/kn66>
 ;; Assisted-by: OpenAI Codex:gpt-5
-;; Version: 0.1.24
+;; Version: 0.1.25
 ;; Package-Requires: ((emacs "29.1"))
 ;; Keywords: matching, convenience
 ;; URL: https://github.com/kn66/nucleo-completion.el
@@ -27,7 +27,6 @@
 (require 'subr-x)
 
 (declare-function completion--merge-suffix "minibuffer")
-(declare-function completion-pcm--filename-try-filter "minibuffer" (all))
 (declare-function nucleo-completion-install-module "nucleo-completion-install"
                   (&optional force no-confirm))
 
@@ -47,6 +46,7 @@
 (require 'nucleo-completion-filter)
 (require 'nucleo-completion-highlight)
 (require 'nucleo-completion-state)
+(require 'nucleo-completion-query-history)
 
 (defmacro nucleo-completion--interruptible (completion interrupted)
   "Run COMPLETION, evaluating INTERRUPTED if input or Rust stops the scan."
@@ -116,7 +116,7 @@ is the integer marker from CANDIDATES' last cdr, or nil."
       (memq table '(read-file-name-internal completion-file-name-table))))
 
 (defun nucleo-completion--directory-completion-p (text table)
-  "Return non-nil when TEXT ends a directory field in file completion."
+  "Return non-nil when TEXT ends a directory field in TABLE."
   (and (nucleo-completion--file-completion-p table) (directory-name-p text)))
 
 (defun nucleo-completion--native-try-result
@@ -172,7 +172,7 @@ semantics."
       result)))
 
 (defun nucleo-completion--intermediate-directory-p (prefix suffix table)
-  "Whether the field between PREFIX and SUFFIX must name a directory.
+  "Whether the field between PREFIX and SUFFIX must name a directory in TABLE.
 A field after `$' completes an environment variable even before a slash."
   (and (string-prefix-p "/" suffix)
        (nucleo-completion--file-completion-p table)
@@ -365,10 +365,7 @@ matches exist."
          (plain-candidates
           (unless exact
             (nucleo-completion--plain-unique-candidates
-             (if (and minibuffer-completing-file-name
-                      (fboundp 'completion-pcm--filename-try-filter))
-                 (completion-pcm--filename-try-filter candidates)
-               candidates)))))
+             (nucleo-completion--insertion-candidates candidates)))))
     (cond
      ((eq exact :ambiguous)
       ;; Do not enter the next path component until a directory is chosen.
@@ -438,13 +435,16 @@ matches exist."
   "Rank PATTERN under PREFIX in TABLE with PRED and save it for reuse.
 MODULE-P and EXPANDED-REGEXP-P select the matching strategy.
 HIGHLIGHT-LIMIT and NEED-FULL-SCORES request display data.
-Return (BASE-SIZE CANDIDATES TOP-INFO FULL-SCORES)."
-  (pcase-let* ((context (nucleo-completion--completion-context
-                         table pred completion-regexp-list))
+Return (BASE-SIZE CANDIDATES TOP-INFO MAX-SCORE) for highlighting."
+  (pcase-let* ((key (and nucleo-completion-query-history-mode
+                         (nucleo-completion--make-query-key prefix pattern table pred)))
+               (context (nucleo-completion--completion-context
+                         table pred completion-regexp-list key))
                (`(,all . ,base-size)
                 (nucleo-completion--initial-completion-data prefix table pred)))
     (nucleo-completion--invalidate-changed-prefix prefix)
-    (let* ((previous nucleo-completion--saved-result)
+    (let* ((choice (nucleo-completion--context-choice context))
+           (previous nucleo-completion--saved-result)
            (inserted (and previous (nucleo-completion--result-literal-insertion previous)))
            ;; For a repeat, use the live row so table edits and PRED still apply.
            (literal (and (nucleo-completion--literal-insertion-p inserted pattern)
@@ -458,14 +458,28 @@ Return (BASE-SIZE CANDIDATES TOP-INFO FULL-SCORES)."
                      (nucleo-completion--filter-completions
                       prefix pattern all module-p expanded-regexp-p
                       (or highlight-limit 0) need-full-scores)))
-           (matches (nucleo-completion--bundle-candidates bundle)))
+           ;; Full scores are already attached to their rows.  Read the
+           ;; original maximum before changing the display order.
+           (scores (nucleo-completion--bundle-full-scores bundle))
+           (top-info (nucleo-completion--bundle-top-info bundle))
+           (max-score (if (and module-p expanded-regexp-p need-full-scores (null scores))
+                          'regexp-only
+                        (nucleo-completion--max-score top-info scores)))
+           (ranked (nucleo-completion--bundle-candidates bundle))
+           (matches (nucleo-completion--promote-choice choice ranked)))
+      ;; Highlight data is keyed by candidate.  A promoted fuzzy match
+      ;; outside the native highlight limit needs its own score and indices.
+      (when (and module-p (not (eq matches ranked)) (> (or highlight-limit 0) 0)
+                 (not (assoc choice top-info)))
+        (let ((extra (nucleo-completion--module-completion-results
+                      prefix pattern (list (car matches)) nil 1 nil)))
+          (setq top-info (append (nucleo-completion--bundle-top-info extra) top-info))))
       (if matches
           (nucleo-completion--record-current-result
-           prefix pattern matches context base-size
-           (nucleo-completion--bundle-top-info bundle)
+           prefix pattern matches context base-size top-info
            (and literal inserted))
         (nucleo-completion--reset-completion-state))
-      (cons base-size bundle))))
+      (list base-size matches top-info max-score))))
 
 (defun nucleo-completion--flex-splits-mark-p (text start point candidates)
   "Check whether Flex left POINT before a mark in CANDIDATES.
@@ -604,9 +618,14 @@ TABLE, PRED, and POINT follow `completion-try-completion' semantics."
 (defun nucleo-completion-try-completion (string table pred point)
   "Try completing STRING in TABLE with the Nucleo completion style.
 PRED and POINT follow `completion-try-completion' semantics."
-  (nucleo-completion--interruptible
-      (nucleo-completion--try-completion-1 string table pred point)
-    (nucleo-completion--try-completion-interrupted-result string table pred point)))
+  (let* ((request 'try)
+         (completion
+          (nucleo-completion--interruptible
+              (nucleo-completion--try-completion-1 string table pred point)
+            (progn
+              (setq request 'interrupted-try)
+              (nucleo-completion--try-completion-interrupted-result string table pred point)))))
+    (nucleo-completion--capture-region-query request string table completion)))
 
 (defun nucleo-completion--all-completions-empty-pattern (prefix table pred)
   "Return completion results when the completion field is empty.
@@ -630,17 +649,12 @@ PREFIX, TABLE, and PRED describe the active completion field."
                (limit (nucleo-completion--highlight-limit))
                (lazy (bound-and-true-p completion-lazy-hilit))
                (full-scores (and lazy nucleo-completion-highlight-score-bands))
-               (`(,base-size ,all ,top-info ,scores)
+               (`(,base-size ,all ,top-info ,max-score)
                 (nucleo-completion--rank-completions
                  prefix pattern table pred module-p expanded limit full-scores)))
     (when all
       (nucleo-completion--highlight-completions
-       pattern all top-info
-       ;; Both merge paths omit the requested scores when no fuzzy match
-       ;; exists.  The module-free fallback never computes scores at all.
-       (if (and module-p expanded full-scores (null scores))
-           'regexp-only
-         (nucleo-completion--max-score top-info scores))
+       pattern all top-info max-score
        limit lazy))
     (nucleo-completion--restore-minibuffer-highlight pattern all lazy)
     (nucleo-completion--with-base-size prefix all base-size)))
@@ -666,9 +680,11 @@ See `completion-all-completions' for the semantics of PRED and POINT."
 PRED and POINT follow `completion-all-completions' semantics.
 Wrap filtering with `while-no-input' so interactive typing can
 interrupt expensive scoring."
-  (nucleo-completion--interruptible
-      (nucleo-completion--all-completions-1 string table pred point)
-    (nucleo-completion--all-completions-interrupted-result string table pred point)))
+  (nucleo-completion--capture-region-query
+   'list string table
+   (nucleo-completion--interruptible
+       (nucleo-completion--all-completions-1 string table pred point)
+     (nucleo-completion--all-completions-interrupted-result string table pred point))))
 
 ;;;###autoload
 (defun nucleo-completion-adjust-metadata (metadata)
@@ -695,7 +711,8 @@ interrupt expensive scoring."
       (unload-feature feature)))
   ;; Unload dependents first.  Emacs still lists this file as a dependent
   ;; until this hook returns.
-  (dolist (feature '(nucleo-completion-state
+  (dolist (feature '(nucleo-completion-query-history
+                     nucleo-completion-state
                      nucleo-completion-highlight
                      nucleo-completion-filter
                      nucleo-completion-native
