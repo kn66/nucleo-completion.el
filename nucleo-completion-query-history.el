@@ -19,6 +19,7 @@
 (defvar corfu--index)
 (defvar corfu--base)
 (defvar corfu--candidates)
+(defvar nucleo-completion-query-history-mode)
 
 (defvar nucleo-completion-query-history nil
   "Recent pairs of completion keys and selected candidate names.")
@@ -162,6 +163,31 @@ selection or newly typed text.  Wait for a fresh ranking in that case."
               (nucleo-completion--region-session-insertion session)
               (and expanded ranked (cons text ranked)))))))
 
+(defun nucleo-completion--corfu-compute (compute input table pred)
+  "Restore the learned choice after COMPUTE sorts INPUT for TABLE and PRED.
+Corfu moves prefix and exact matches forward even with identity sorting.
+Keep an explicitly navigated row selected when its index changes."
+  (let* ((previous nucleo-completion--saved-result)
+         (state (funcall compute input table pred))
+         (result (nucleo-completion--ranked-query (car input))))
+    (when (and result (not (eq result previous))
+               (eq table (nucleo-completion--context-table
+                          (nucleo-completion--result-context result))))
+      ;; Automatic completion passes this same input pair to setup.  An
+      ;; equal string from a different completion style must not teach us.
+      (setf (nucleo-completion--result-corfu-input result) input)
+      (when-let* ((choice (nucleo-completion--context-choice
+                           (nucleo-completion--result-context result)))
+                  (rows (alist-get 'corfu--candidates state))
+                  (promoted (nucleo-completion--promote-choice choice rows))
+                  ((not (eq promoted rows))))
+        (let ((index (alist-get 'corfu--index state)))
+          (when (and (natnump index) (not (eq index (alist-get 'corfu--preselect state))))
+            (setf (alist-get 'corfu--index state)
+                  (cl-position (nth index rows) promoted :test #'eq))))
+        (setf (alist-get 'corfu--candidates state) promoted)))
+    state))
+
 (defun nucleo-completion--corfu-insert (status)
   "Save the selected row and its ranking before Corfu resets its index.
 RET finishes inside the insertion.  TAB passes nil as STATUS and
@@ -188,14 +214,16 @@ teardown, so the original exit callback can still run in every case."
             (nucleo-completion--region-session-listing session)
             (and choice (equal value (car choice)) (cdr choice))))))
 
-(defun nucleo-completion--region-query (complete start end table &optional pred)
-  "Observe finished selections from COMPLETE for START, END, TABLE and PRED."
-  (if (minibufferp)
+(defun nucleo-completion--region-query (complete start end table &optional pred listing)
+  "Observe finished selections from COMPLETE for START, END, TABLE and PRED.
+LISTING is the ranking computed before an automatic popup opens."
+  ;; Corfu can complete a region inside an expression read by M-:.
+  (if (and (minibufferp) (not (bound-and-true-p corfu-mode)))
       (funcall complete start end table pred)
     (let* ((exit (plist-get completion-extra-properties :exit-function))
            (generation nucleo-completion--query-history-generation)
            (session (nucleo-completion--make-region-session
-                     :buffer (current-buffer) :table table))
+                     :buffer (current-buffer) :table table :listing listing))
            (finish (lambda (value status)
                      ;; Check the lifetime before accessing even the session
                      ;; fields, since unloading removes their accessors too.
@@ -217,9 +245,22 @@ teardown, so the original exit callback can still run in every case."
       (prog1 (funcall complete start end table pred)
         (setf (nucleo-completion--region-session-pending-check session) nil)))))
 
+(defun nucleo-completion--corfu-setup (setup start end table pred)
+  "Track automatic Corfu completion which bypasses `completion-in-region'.
+SETUP receives START, END, TABLE and PRED after the first ranking."
+  (if (or (plist-get completion-extra-properties :nucleo-session)
+          (not (plist-get completion-extra-properties :corfu--state)))
+      (funcall setup start end table pred)
+    (let* ((state (plist-get completion-extra-properties :corfu--state))
+           (input (alist-get 'corfu--input state))
+           (result (and input (nucleo-completion--ranked-query (car input)))))
+      (nucleo-completion--region-query
+       setup start end table pred
+       (and result (eq input (nucleo-completion--result-corfu-input result)) result)))))
+
 (defun nucleo-completion--capture-region-query (request input table completion)
   "Route REQUEST for INPUT and TABLE to its session and return COMPLETION."
-  (when (and nucleo-completion-query-history-mode (not (minibufferp)))
+  (when nucleo-completion-query-history-mode
     (let ((session (plist-get completion-extra-properties :nucleo-session)))
       ;; Corfu retains the properties for later updates outside the initial
       ;; call.  Ignore unrelated rankings while its popup is still active.
@@ -248,9 +289,13 @@ prefix to separate sources.  Keep up to 200 choices in memory."
         (advice-add 'completing-read :around #'nucleo-completion--read-query)
         (advice-add 'completion-in-region :around #'nucleo-completion--region-query)
         ;; Advice on an undefined function stays pending until Corfu loads.
+        (advice-add 'corfu--compute :around #'nucleo-completion--corfu-compute)
+        (advice-add 'corfu--setup :around #'nucleo-completion--corfu-setup)
         (advice-add 'corfu--insert :before #'nucleo-completion--corfu-insert)
         (advice-add 'corfu--exit-function :before #'nucleo-completion--corfu-exit))
     (setq nucleo-completion--query-history-generation (make-symbol "query-history"))
+    (advice-remove 'corfu--compute #'nucleo-completion--corfu-compute)
+    (advice-remove 'corfu--setup #'nucleo-completion--corfu-setup)
     (advice-remove 'corfu--insert #'nucleo-completion--corfu-insert)
     (advice-remove 'corfu--exit-function #'nucleo-completion--corfu-exit)
     (advice-remove 'completing-read #'nucleo-completion--read-query)

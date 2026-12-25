@@ -30,7 +30,7 @@
 (cl-defstruct (nucleo-completion--result
                (:constructor nucleo-completion--make-result))
   "Ranked candidates before highlighting and attaching the base size."
-  prefix pattern candidates context base-size top-info literal-insertion)
+  prefix pattern candidates context base-size top-info literal-insertion corfu-input)
 
 (defvar-local nucleo-completion--saved-result nil
   "Last completed result available for interrupted completion in this buffer.")

@@ -502,10 +502,10 @@ score ties only.  Highlighting uses the original scores.
 This optional global mode observes ~completing-read~ and
 ~completion-in-region~.  It learns only a candidate returned by the
 minibuffer or reported as ~finished~ to the region's ~:exit-function~.
-The original callback still runs.  A frontend that bypasses these entry
-points, such as Corfu automatic popup, can use existing choices but does
-not teach the mode.  If completion expands a common prefix before showing
-the list, the key is the expanded input used to rank the list.
+The original callback still runs.  The mode also tracks Corfu automatic
+popups, which bypass ~completion-in-region~.  If completion expands a
+common prefix before showing the list, the key is the expanded input
+used to rank the list.
 Corfu's automatic confirmation preserves the preference.  This includes
 an initial exact match with several same-name overloads and a match
 confirmed as you type with ~corfu-on-exact-match~ set to ~insert~.
@@ -528,11 +528,13 @@ The order above is the order Nucleo returns.  Frontends can move
 candidates after sorting, so the first displayed candidate can differ
 from the learned choice.
 
-- Corfu can move prefix matches ahead of fuzzy matches.  For example,
-  with input ~alp~, Corfu can show ~alpa~ before a learned ~zigalpz~.
-- Vertico can move the minibuffer default ahead of a learned choice.
-  Both frontends can also give priority to exact matches and matching
-  directory names.
+- With ~nucleo-completion-query-history-mode~ enabled, Nucleo moves the
+  learned choice back to the front after Corfu sorts prefix, directory
+  and exact matches.  For example, select ~bare-symbol~ for ~sym~ and
+  it will appear above ~symbolp~ the next time you enter ~sym~ in the
+  same context.  Other rows keep their Corfu order.
+- Vertico can move the minibuffer default, exact matches and matching
+  directory names ahead of a learned choice.
 
 To avoid an additional sort in Corfu, keep ~corfu-sort-override-function~
 nil.  This still allows Corfu to move prefix and exact matches forward.
@@ -937,6 +939,10 @@ After rebuilding the module, restart graphical Emacs and check:
   match that the frontend will not reorder.  Repeat the same input and
   check that the selection comes first with its original score band.
   Change the input and check that the previous choice loses priority.
+- With ~corfu-auto~ and query history enabled, type ~sym~ and choose
+  ~bare-symbol~ with RET.  Repeat ~sym~ and check that ~bare-symbol~
+  appears above prefix matches.  Repeat with TAB and in ~M-:~.  Check
+  that changing the input restores the order for the new query.
 - Combine history sorting and language search with at least 4,096 candidates.
   Cycle through ~before~, ~after~, and ~non-ascii~ language-only priorities,
   with score bands and lazy highlighting both enabled and disabled.  Check

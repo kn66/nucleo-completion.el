@@ -251,6 +251,8 @@ learning only after `cl-letf' restores the original definitions."
                  (nucleo-completion-query-history-mode -1))
                (should-not (advice-member-p #'nucleo-completion--read-query 'completing-read))
                (should-not (advice-member-p #'nucleo-completion--region-query 'completion-in-region))
+               (should-not (advice-member-p #'nucleo-completion--corfu-compute 'corfu--compute))
+               (should-not (advice-member-p #'nucleo-completion--corfu-setup 'corfu--setup))
                (should-not (advice-member-p #'nucleo-completion--corfu-insert 'corfu--insert))
                (should-not (advice-member-p #'nucleo-completion--corfu-exit 'corfu--exit-function))))
          (when ,enabled (nucleo-completion-query-history-mode 1))))))

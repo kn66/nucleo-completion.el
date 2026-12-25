@@ -3,6 +3,7 @@
 (require 'nucleo-completion-test-helper)
 
 (declare-function corfu--in-region-1 "ext:corfu" (beg end table pred))
+(declare-function corfu-auto--complete-deferred "ext:corfu-auto" (&optional tick))
 (declare-function corfu--update "ext:corfu" (&optional interruptible))
 (declare-function corfu--goto "ext:corfu" (index))
 (declare-function corfu--exhibit "ext:corfu" ())
@@ -11,6 +12,7 @@
 (declare-function corfu-complete "ext:corfu" ())
 (defvar corfu--index)
 (defvar corfu--candidates)
+(defvar corfu-mode)
 (defvar corfu-preselect)
 (defvar corfu-on-exact-match)
 (defvar corfu-history--hash)
@@ -67,6 +69,65 @@ without drawing a child frame, so these tests also work in batch Emacs."
     (should (equal corfu-history '("prior")))
     (should (eq corfu-history--hash cache))
     (should (equal savehist-minibuffer-history-variables '(minibuffer-history)))))
+
+(ert-deftest nucleo-completion-corfu-auto-query-history-test ()
+  "Learn the initial popup and later updates, ahead of prefix matches."
+  (dolist (command '(corfu-insert corfu-complete))
+    (nucleo-completion-tests--with-corfu
+      (skip-unless (require 'corfu-auto nil t))
+      (let* ((rows '("symbolp" "symbol-file" "bare-symbol"))
+             (corfu-preselect 'first)
+             calls
+             (completion-at-point-functions
+              (list (lambda ()
+                      (list 1 (point) rows :exit-function
+                            (lambda (name status) (push (list name status) calls)))))))
+        (cl-letf (((symbol-function 'corfu--exhibit) #'corfu--update))
+          (insert "sym")
+          (corfu-auto--complete-deferred)
+          (should (equal (car (last corfu--candidates)) "bare-symbol"))
+          (corfu--goto (seq-position corfu--candidates "bare-symbol"))
+          (funcall command)
+          (should (equal calls '(("bare-symbol" finished))))
+          (should (equal (cdar nucleo-completion-query-history) "bare-symbol"))
+          (erase-buffer)
+          (insert "sym")
+          (corfu-auto--complete-deferred)
+          (should (equal (car corfu--candidates) "bare-symbol"))
+          (should (= corfu--index 0))
+          (delete-char -1)
+          (corfu--update)
+          (should-not (equal (car corfu--candidates) "bare-symbol"))
+          ;; Keep the user's selection as the learned row moves past it.
+          (corfu--goto (seq-position corfu--candidates "symbol-file"))
+          (insert "m")
+          (corfu--update)
+          (should (equal (car corfu--candidates) "bare-symbol"))
+          (should (equal (nth corfu--index corfu--candidates) "symbol-file"))
+          (funcall command)
+          (should (equal (mapcar #'cdr nucleo-completion-query-history)
+                         '("symbol-file"))))))))
+
+(ert-deftest nucleo-completion-corfu-expression-query-history-test ()
+  "Corfu inside M-: learns the symbol field, not the entire expression."
+  (nucleo-completion-tests--with-corfu
+    (skip-unless (require 'corfu-auto nil t))
+    (let* ((corfu-mode t)
+           (minibuffer-history-variable 'read-expression-history)
+           (rows '("symbolp" "bare-symbol"))
+           (completion-at-point-functions (list (lambda () (list 2 (point) rows)))))
+      (cl-letf (((symbol-function 'minibufferp) (lambda (&rest _) t))
+                ((symbol-function 'corfu--exhibit) #'corfu--update))
+        (insert "(sym")
+        (corfu-auto--complete-deferred)
+        (insert "b")
+        (corfu--update)
+        (corfu--goto (seq-position corfu--candidates "bare-symbol"))
+        (corfu-insert)
+        (should (equal (buffer-string) "(bare-symbol"))
+        (should (equal (nucleo-completion--learned-choice
+                        (nucleo-completion--make-query-key "" "symb" rows nil))
+                       "bare-symbol"))))))
 
 (ert-deftest nucleo-completion-corfu-selection-test ()
   "Both commands learn from the displayed input, preserving other preferences."
