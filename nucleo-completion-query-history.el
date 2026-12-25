@@ -35,19 +35,55 @@
           (substring-no-properties prefix)
           (substring-no-properties pattern))))
 
-(defun nucleo-completion--learned-choice (key)
-  "Look up KEY without retaining the rest of the history in a snapshot."
-  (and key (cdr (assoc key nucleo-completion-query-history))))
+(defun nucleo-completion--learned-choices (key)
+  "Return distinct names learned for KEY and extensions of its pattern.
+The exact selection comes first, then longer inputs in recency order."
+  (when key
+    (pcase-let ((`(,source ,history ,category ,prefix ,pattern) key)
+                (exact nil)
+                (extensions nil))
+      (pcase-dolist (`((,saved-source ,saved-history ,saved-category
+                        ,saved-prefix ,input) . ,choice)
+                     nucleo-completion-query-history)
+        (when (and (eq source saved-source)
+                   (equal history saved-history)
+                   (equal category saved-category)
+                   (equal prefix saved-prefix)
+                   (string-prefix-p pattern input))
+          (if (equal pattern input)
+              (setq exact choice)
+            (push choice extensions))))
+      (setq extensions (nreverse extensions))
+      (delete-dups (if exact (cons exact extensions) extensions)))))
 
-(defun nucleo-completion--promote-choice (choice matches)
-  "Move the first live match for CHOICE to the front of MATCHES.
-Keep its text properties and any duplicate rows.  MATCHES may share
-list cells with the completion table."
-  (let ((index (and choice (cl-position choice matches :test #'equal))))
-    (if (or (null index) (zerop index))
-        matches
-      (let ((tail (nthcdr index matches)))
-        (cons (car tail) (nconc (take index matches) (cdr tail)))))))
+(defun nucleo-completion--promote-choices (choices matches)
+  "Move the first live row for each of CHOICES to the front of MATCHES.
+Keep text properties and duplicate rows.  MATCHES may share list
+cells with the completion table."
+  (cond
+   ((null choices) matches)
+   ((null (cdr choices))
+    (let ((index (cl-position (car choices) matches :test #'equal)))
+      (if (or (null index) (zerop index))
+          matches
+        (let ((tail (nthcdr index matches)))
+          (cons (car tail) (nconc (take index matches) (cdr tail)))))))
+   (t
+    ;; Fill one slot per name with the actual row from the table.
+    (let ((pending (make-hash-table :test #'equal))
+          promoted remaining)
+      (dolist (choice (reverse choices))
+        (push nil promoted)
+        (puthash choice promoted pending))
+      (while (and matches (> (hash-table-count pending) 0))
+        (let* ((row (pop matches))
+               (slot (gethash row pending)))
+          (if slot
+              (progn
+                (setcar slot row)
+                (remhash row pending))
+            (push row remaining))))
+      (nconc (delq nil promoted) (nreverse remaining) matches)))))
 
 (defun nucleo-completion--remember-choice (result value)
   "Remember the selected candidate VALUE from RESULT.
@@ -164,7 +200,7 @@ selection or newly typed text.  Wait for a fresh ranking in that case."
               (and expanded ranked (cons text ranked)))))))
 
 (defun nucleo-completion--corfu-compute (compute input table pred)
-  "Restore the learned choice after COMPUTE sorts INPUT for TABLE and PRED.
+  "Restore learned choices after COMPUTE sorts INPUT for TABLE and PRED.
 Corfu moves prefix and exact matches forward even with identity sorting.
 Keep an explicitly navigated row selected when its index changes."
   (let* ((previous nucleo-completion--saved-result)
@@ -176,10 +212,10 @@ Keep an explicitly navigated row selected when its index changes."
       ;; Automatic completion passes this same input pair to setup.  An
       ;; equal string from a different completion style must not teach us.
       (setf (nucleo-completion--result-corfu-input result) input)
-      (when-let* ((choice (nucleo-completion--context-choice
-                           (nucleo-completion--result-context result)))
+      (when-let* ((choices (nucleo-completion--context-choices
+                            (nucleo-completion--result-context result)))
                   (rows (alist-get 'corfu--candidates state))
-                  (promoted (nucleo-completion--promote-choice choice rows))
+                  (promoted (nucleo-completion--promote-choices choices rows))
                   ((not (eq promoted rows))))
         (let ((index (alist-get 'corfu--index state)))
           (when (and (natnump index) (not (eq index (alist-get 'corfu--preselect state))))
@@ -280,7 +316,8 @@ SETUP receives START, END, TABLE and PRED after the first ranking."
 
 ;;;###autoload
 (define-minor-mode nucleo-completion-query-history-mode
-  "Put the last selection for each input first whenever it still matches.
+  "Promote the last selection for this input.
+Then promote selections for longer inputs starting with it, most recent first.
 Use the active minibuffer history or major mode, category and field
 prefix to separate sources.  Keep up to 200 choices in memory."
   :global t :group 'nucleo-completion

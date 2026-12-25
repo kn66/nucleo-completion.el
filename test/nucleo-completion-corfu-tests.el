@@ -14,6 +14,7 @@
 (defvar corfu--candidates)
 (defvar corfu-mode)
 (defvar corfu-preselect)
+(defvar corfu-auto-prefix)
 (defvar corfu-on-exact-match)
 (defvar corfu-history--hash)
 (defvar savehist-mode)
@@ -97,7 +98,7 @@ without drawing a child frame, so these tests also work in batch Emacs."
           (should (= corfu--index 0))
           (delete-char -1)
           (corfu--update)
-          (should-not (equal (car corfu--candidates) "bare-symbol"))
+          (should (equal (car corfu--candidates) "bare-symbol"))
           ;; Keep the user's selection as the learned row moves past it.
           (corfu--goto (seq-position corfu--candidates "symbol-file"))
           (insert "m")
@@ -107,6 +108,34 @@ without drawing a child frame, so these tests also work in batch Emacs."
           (funcall command)
           (should (equal (mapcar #'cdr nucleo-completion-query-history)
                          '("symbol-file"))))))))
+
+(ert-deftest nucleo-completion-corfu-short-query-history-test ()
+  "One letter recalls longer queries until it has its own selection."
+  (nucleo-completion-tests--with-corfu
+    (skip-unless (require 'corfu-auto nil t))
+    (let* ((corfu-auto-prefix 1)
+           (rows '("symbolp" "save-buffer" "symbol-function" "symbol-value"))
+           (completion-at-point-functions (list (lambda () (list 1 (point) rows)))))
+      (cl-letf (((symbol-function 'corfu--exhibit) #'corfu--update))
+        (dolist (step '(("symv" "symbol-value") ("s" "save-buffer")
+                        ("symf" "symbol-function")))
+          (erase-buffer)
+          (insert (car step))
+          (corfu-auto--complete-deferred)
+          (when (equal (car step) "s")
+            (should (equal (car corfu--candidates) "symbol-value")))
+          (corfu--goto (seq-position corfu--candidates (cadr step)))
+          (corfu-insert)
+          (should (equal (buffer-string) (cadr step))))
+        (erase-buffer)
+        (insert "s")
+        (corfu-auto--complete-deferred)
+        (should (equal (take 3 corfu--candidates)
+                       '("save-buffer" "symbol-function" "symbol-value")))
+        (insert "y")
+        (corfu--update)
+        (should (equal (take 2 corfu--candidates)
+                       '("symbol-function" "symbol-value")))))))
 
 (ert-deftest nucleo-completion-corfu-expression-query-history-test ()
   "Corfu inside M-: learns the symbol field, not the entire expression."
@@ -125,9 +154,9 @@ without drawing a child frame, so these tests also work in batch Emacs."
         (corfu--goto (seq-position corfu--candidates "bare-symbol"))
         (corfu-insert)
         (should (equal (buffer-string) "(bare-symbol"))
-        (should (equal (nucleo-completion--learned-choice
+        (should (equal (nucleo-completion--learned-choices
                         (nucleo-completion--make-query-key "" "symb" rows nil))
-                       "bare-symbol"))))))
+                       '("bare-symbol")))))))
 
 (ert-deftest nucleo-completion-corfu-selection-test ()
   "Both commands learn from the displayed input, preserving other preferences."

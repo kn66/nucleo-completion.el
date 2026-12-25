@@ -483,21 +483,27 @@ tie-breakers to the filtered candidates.
   (nucleo-completion-query-history-mode 1)
 #+end_src
 
-If you type ~ms~ and select ~magit-stash~, Nucleo ranks
-~magit-stash~ first the next time you type ~ms~, even if another match
-has a higher Nucleo score.  Typing ~msta~ has its own history.
-If the learned choice no longer matches or is unavailable, the usual
-ranking applies.  Selecting a candidate identical to the input clears
+For each nonempty input, Nucleo puts your last selection for that
+input first.  It then promotes selections for longer inputs that start
+with what you typed, most recent first.  It skips unavailable candidates
+and promotes only the first matching row for each name.
+
+For example, select ~symbol-value~ for ~symv~.  It now comes first for
+~s~, ~sy~, ~sym~, and ~symv~ if you have no other selections.  Select
+~save-buffer~ for ~s~ and it takes first place for ~s~.  Typing ~sy~
+still brings ~symbol-value~ to the top.
+
+Selecting a candidate identical to the input clears
 the preference for that input alone.  Empty input leaves the history
 unchanged.  Nucleo skips learning when an interrupted search reuses
 results from a shorter input or when an insertion attempt is interrupted.
 A fresh candidate list allows learning to resume.
 
 This mode works independently of ~nucleo-completion-sort-ties-by-history~.
-It moves only the learned match to the front, ahead of the minibuffer
-default and any language-only matches.  All other candidates keep their
-relative order.  Ordinary history and the minibuffer default still break
-score ties only.  Highlighting uses the original scores.
+Learned choices come before the minibuffer default and higher-scoring
+matches.  All other candidates keep their relative order.  Ordinary
+history and the minibuffer default still break score ties only.
+Highlighting uses the original scores.
 
 This optional global mode observes ~completing-read~ and
 ~completion-in-region~.  It learns only a candidate returned by the
@@ -529,7 +535,7 @@ candidates after sorting, so the first displayed candidate can differ
 from the learned choice.
 
 - With ~nucleo-completion-query-history-mode~ enabled, Nucleo moves the
-  learned choice back to the front after Corfu sorts prefix, directory
+  learned choices back to the front after Corfu sorts prefix, directory
   and exact matches.  For example, select ~bare-symbol~ for ~sym~ and
   it will appear above ~symbolp~ the next time you enter ~sym~ in the
   same context.  Other rows keep their Corfu order.
@@ -938,11 +944,14 @@ After rebuilding the module, restart graphical Emacs and check:
 - Enable ~nucleo-completion-query-history-mode~ and select a lower-scoring
   match that the frontend will not reorder.  Repeat the same input and
   check that the selection comes first with its original score band.
-  Change the input and check that the previous choice loses priority.
-- With ~corfu-auto~ and query history enabled, type ~sym~ and choose
-  ~bare-symbol~ with RET.  Repeat ~sym~ and check that ~bare-symbol~
-  appears above prefix matches.  Repeat with TAB and in ~M-:~.  Check
-  that changing the input restores the order for the new query.
+  Switch to an unrelated input and check that normal ranking returns.
+- Enable ~corfu-auto~ and query history.  Set ~corfu-auto-prefix~ to 1
+  for this check.  Select ~symbol-value~ for ~symv~ with RET.  Check
+  that it comes first for ~s~ and ~sy~.  Select ~save-buffer~ for ~s~
+  with TAB.  Check that ~save-buffer~ now precedes ~symbol-value~ for
+  ~s~ and that ~symbol-value~ still comes first for ~sy~.
+- Select ~bare-symbol~ for ~sym~.  Check that it appears above prefix
+  matches for ~sy~.  Repeat in ~M-:~.
 - Combine history sorting and language search with at least 4,096 candidates.
   Cycle through ~before~, ~after~, and ~non-ascii~ language-only priorities,
   with score bands and lazy highlighting both enabled and disabled.  Check

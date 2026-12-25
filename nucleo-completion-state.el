@@ -22,7 +22,7 @@
 (defvar nucleo-completion-query-history-mode)
 (declare-function nucleo-completion--make-query-key "nucleo-completion-query-history"
                   (prefix pattern table pred))
-(declare-function nucleo-completion--learned-choice "nucleo-completion-query-history" (key))
+(declare-function nucleo-completion--learned-choices "nucleo-completion-query-history" (key))
 
 (defvar-local nucleo-completion--filtering-p nil
   "Non-nil while Nucleo is actively filtering completion candidates.")
@@ -43,7 +43,7 @@ candidates and their order are still reusable.")
 (cl-defstruct (nucleo-completion--context
                (:constructor nucleo-completion--make-context))
   "Source and filtering settings for an interrupt-reusable result."
-  table predicate settings insertion-snapshot query-key choice)
+  table predicate settings insertion-snapshot query-key choices)
 
 (defconst nucleo-completion--insertion-snapshot-limit 256
   "Maximum number of strings to save for interrupted insertion.")
@@ -92,13 +92,13 @@ identity checks, and only insertion needs a copy of the table."
         nucleo-completion-regexp-only-match-priority))
 
 (defun nucleo-completion--completion-context (table pred regexp-list &optional query-key)
-  "Save TABLE, PRED, REGEXP-LIST and the preference for QUERY-KEY."
+  "Save TABLE, PRED, REGEXP-LIST and the preferences for QUERY-KEY."
   (let ((native-p (nucleo-completion--native-matcher-p)))
     (nucleo-completion--make-context
      :table table :predicate pred
      :query-key query-key
-     :choice (and query-key (nucleo-completion--query-history-active-p)
-                  (nucleo-completion--learned-choice query-key))
+     :choices (and query-key (nucleo-completion--query-history-active-p)
+                   (nucleo-completion--learned-choices query-key))
      ;; Even with unchanged candidates and settings, external regexps
      ;; can depend on the buffer's mutable syntax table.  Lisp and mixed
      ;; language matching can also depend on its case table.
@@ -122,8 +122,8 @@ candidates from a different completion source."
        (let ((key (nucleo-completion--context-query-key context)))
          (or (null key)
              (and (nucleo-completion--query-history-active-p)
-                  (equal (nucleo-completion--context-choice context)
-                         (nucleo-completion--learned-choice key)))))
+                  (equal (nucleo-completion--context-choices context)
+                         (nucleo-completion--learned-choices key)))))
        (equal (nucleo-completion--context-settings context)
               (or settings
                   (nucleo-completion--filter-settings
@@ -209,15 +209,15 @@ or Unicode normalization, and expanders can add matches as we type."
               (nucleo-completion--result-context result)
               table pred completion-regexp-list))
     ;; Ask for metadata only after checking the source.  Display needs
-    ;; the same preference, while learning requires the full key to match.
+    ;; the same preferences, while learning requires the full key to match.
     (let* ((context (nucleo-completion--result-context result))
            (previous (nucleo-completion--result-pattern result))
            (candidates (nucleo-completion--result-candidates result))
            (key (and (nucleo-completion--query-history-active-p)
                      (nucleo-completion--make-query-key prefix pattern table pred))))
       (cond
-       ((not (equal (nucleo-completion--context-choice context)
-                    (and key (nucleo-completion--learned-choice key))))
+       ((not (equal (nucleo-completion--context-choices context)
+                    (and key (nucleo-completion--learned-choices key))))
         nil)
        ((string= pattern previous)
         (setq nucleo-completion--current-query-key key)
