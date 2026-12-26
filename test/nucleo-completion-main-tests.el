@@ -335,11 +335,38 @@
                  (setq called t))))
       (let ((noninteractive nil))
         (dolist (command '(nucleo-completion-install-module
-                           nucleo-completion-ensure-module))
+                           nucleo-completion-ensure-module
+                           nucleo-completion-diagnose))
           (let ((this-command command))
             (nucleo-completion--maybe-prompt-module-install))))
       (should-not called)
       (should-not nucleo-completion--module-install-prompted))))
+
+(ert-deftest nucleo-completion-diagnose-fallback-test ()
+  (let ((nucleo-completion-module-file "/missing/nucleo.so")
+        (nucleo-completion-module-load-errors '(("/missing/nucleo.so" . "Missing binary")))
+        (nucleo-completion-required-module-version "incompatible"))
+    (with-temp-buffer
+      (setq-local nucleo-completion-languages '(japanese korean))
+      (setq-local corfu-mode t)
+      (save-window-excursion
+        (call-interactively #'nucleo-completion-diagnose)
+        (with-current-buffer "*Nucleo Completion Diagnostics*"
+          (let ((report (buffer-string)))
+            (dolist (text '("Lisp fallback" "japanese, korean" "Missing binary"
+                            "nucleo-completion-module-file"))
+              (should (string-search text report)))
+            (should (string-match-p "Corfu +Enabled" report))))))))
+
+(ert-deftest nucleo-completion-diagnose-native-test ()
+  (skip-unless (nucleo-completion--module-ready-p))
+  (save-window-excursion
+    (nucleo-completion-diagnose)
+    (with-current-buffer "*Nucleo Completion Diagnostics*"
+      (should (string-match-p "Matcher +Rust" (buffer-string)))
+      (should (string-search nucleo-completion-required-module-version (buffer-string)))
+      (when nucleo-completion--loaded-module-file
+        (should (string-search nucleo-completion--loaded-module-file (buffer-string)))))))
 
 (ert-deftest nucleo-completion-custom-group-test ()
   (let ((members (get 'nucleo-completion 'custom-group)))

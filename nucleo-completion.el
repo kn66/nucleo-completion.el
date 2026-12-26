@@ -27,6 +27,8 @@
 (require 'subr-x)
 
 (declare-function completion--merge-suffix "minibuffer")
+(declare-function nucleo-completion-module-version "ext:nucleo-completion-module")
+(eval-when-compile (defvar nucleo-completion--loaded-module-file))
 (declare-function nucleo-completion-install-module "nucleo-completion-install"
                   (&optional force no-confirm))
 
@@ -736,6 +738,55 @@ interrupt expensive scoring."
     (put 'nucleo 'completion--adjust-metadata nil))
   nil)
 
+;;;###autoload
+(defun nucleo-completion-diagnose ()
+  "Show the current buffer's completion settings and Rust module status.
+List candidate paths and errors from the last load attempt without
+retrying installation or loading another module."
+  (interactive)
+  (let* ((source (current-buffer))
+         (supported (nucleo-completion--dynamic-modules-supported-p))
+         (loaded (featurep 'nucleo-completion-module))
+         (version (and loaded (fboundp 'nucleo-completion-module-version)
+                       (ignore-errors (nucleo-completion-module-version))))
+         (nucleo-completion--module-version-warning-shown t)
+         (ready (nucleo-completion--module-ready-p)))
+    (with-help-window "*Nucleo Completion Diagnostics*"
+      (with-current-buffer source
+        (princ (format "Nucleo Completion in %s\n\n" (buffer-name)))
+        (cl-flet ((row (label value) (princ (format "%-23s%s\n" label value))))
+          (row "Emacs version" emacs-version)
+          (row "Dynamic modules" (if supported "Supported" "Unsupported"))
+          (row "Required version" nucleo-completion-required-module-version)
+          (row "Loaded version" (or version (if loaded "Unknown" "Not loaded")))
+          (when loaded
+            (row "Loaded file" (or nucleo-completion--loaded-module-file "Unknown")))
+          (row "Matcher" (if ready "Rust" "Lisp fallback"))
+          (row "Configured languages"
+               (if nucleo-completion-languages
+                   (mapconcat #'symbol-name nucleo-completion-languages ", ")
+                 "None"))
+          (row "Query history" (if nucleo-completion-query-history-mode "Enabled" "Disabled"))
+          (row "Corfu" (if (bound-and-true-p corfu-mode) "Enabled" "Disabled"))
+          (row "Nucleo Isearch mode"
+               (if (bound-and-true-p nucleo-completion-isearch-mode) "Enabled" "Disabled")))
+        (princ "\nModule search paths\n")
+        (dolist (file (or (nucleo-completion--module-candidates) '("None")))
+          (princ (format "  %s\n" file)))
+        (princ "\nLoad errors\n")
+        (if nucleo-completion-module-load-errors
+            (pcase-dolist (`(,file . ,reason) nucleo-completion-module-load-errors)
+              (princ (format "  %s: %s\n" file reason)))
+          (princ "  None\n"))
+        (unless ready
+          (princ (cond
+                  ((not supported) "\nUse an Emacs build with dynamic module support.\n")
+                  (nucleo-completion-module-file
+                   "\nCheck nucleo-completion-module-file or set it to nil for automatic discovery.\n")
+                  (t "\nRun M-x nucleo-completion-install-module to install the matching release.\n")))
+          (when loaded
+            (princ "Restart Emacs to replace the incompatible module.\n")))))))
+
 (defvar nucleo-completion--module-install-prompted nil
   "Non-nil after an automatic module install prompt has been considered.")
 
@@ -746,7 +797,8 @@ interrupt expensive scoring."
              (not nucleo-completion--module-install-prompted)
              (not noninteractive)
              (not (memq this-command '(nucleo-completion-install-module
-                                       nucleo-completion-ensure-module)))
+                                       nucleo-completion-ensure-module
+                                       nucleo-completion-diagnose)))
              (not (nucleo-completion--module-ready-p))
              (nucleo-completion--module-install-triple))
     (setq nucleo-completion--module-install-prompted t)

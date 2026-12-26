@@ -207,11 +207,11 @@ the Emacs Lisp fallback until a matching module is installed and Emacs is
 restarted.  Unloading and reloading the Lisp package reuses the Rust module
 already loaded in that Emacs process.  Restart Emacs to switch binaries.
 
-Check whether the Rust module loaded with:
-
-#+begin_src emacs-lisp
-  (featurep 'nucleo-completion-module)
-#+end_src
+Run ~M-x nucleo-completion-diagnose~ in the buffer where you use completion.
+Check which matcher is active, then compare the loaded module's path and
+version with the search paths and required version.  The report also shows
+the buffer's language settings, Corfu, query history, Isearch and any
+errors from the last load attempt.  The command does not install a module.
 
 If a readable module is found but cannot be loaded, the failure details are
 saved in ~nucleo-completion-module-load-errors~.  Set
