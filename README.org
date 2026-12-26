@@ -80,7 +80,7 @@ module.  The package loads its dependencies automatically.
 | ~nucleo-completion-filter.el~        | Select a scan and filter candidates                   |
 | ~nucleo-completion-highlight.el~     | Highlight matching text                               |
 | ~nucleo-completion-state.el~         | Track completion state and reuse interrupted results  |
-| ~nucleo-completion-query-history.el~ | Learn and promote selections for each input           |
+| ~nucleo-completion-query-history.el~ | Promote recently selected candidates                  |
 
 Emacs loads ~nucleo-completion-install.el~ and ~nucleo-completion-isearch.el~
 on demand.  If you use a local checkout without generated autoloads, load
@@ -476,26 +476,25 @@ When the Rust module is unavailable, the Emacs Lisp fallback treats every match
 as equal-scoring and applies the same history, length, and alphabetical
 tie-breakers to the filtered candidates.
 
-** Learn a selection for each input
+** Rank matching candidates by recent use
 
 #+begin_src emacs-lisp
   (require 'nucleo-completion)
   (nucleo-completion-query-history-mode 1)
 #+end_src
 
-For each nonempty input, Nucleo puts your last selection for that
-input first.  It then promotes selections for longer inputs that start
-with what you typed, most recent first.  It skips unavailable candidates
-and promotes only the first matching row for each name.
+For nonempty input, Nucleo puts recently selected candidates first.
+It uses the candidate name regardless of how you typed the query.
+Only current matches can move up.  If several rows have the same name,
+Nucleo promotes the first row and keeps the others in their original order.
 
 For example, select ~symbol-value~ for ~symv~.  It now comes first for
-~s~, ~sy~, ~sym~, and ~symv~ if you have no other selections.  Select
-~save-buffer~ for ~s~ and it takes first place for ~s~.  Typing ~sy~
-still brings ~symbol-value~ to the top.
+~s~, ~sv~, and ~sval~.  Select ~save-buffer~ for ~sav~ and it takes first
+place for ~sv~, followed by ~symbol-value~.  Typing ~sy~ still brings
+~symbol-value~ to the top because ~save-buffer~ no longer matches.
 
-Selecting a candidate identical to the input clears
-the preference for that input alone.  Empty input leaves the history
-unchanged.  Nucleo skips learning when an interrupted search reuses
+Empty input leaves the order and history unchanged.
+Nucleo skips learning when an interrupted search reuses
 results from a shorter input or when an insertion attempt is interrupted.
 A fresh candidate list allows learning to resume.
 
@@ -509,23 +508,17 @@ This optional global mode observes ~completing-read~ and
 ~completion-in-region~.  It learns only a candidate returned by the
 minibuffer or reported as ~finished~ to the region's ~:exit-function~.
 The original callback still runs.  The mode also tracks Corfu automatic
-popups, which bypass ~completion-in-region~.  If completion expands a
-common prefix before showing the list, the key is the expanded input
-used to rank the list.
-Corfu's automatic confirmation preserves the preference.  This includes
-an initial exact match with several same-name overloads and a match
-confirmed as you type with ~corfu-on-exact-match~ set to ~insert~.
-Corfu learns when you insert a selected row with RET or TAB.  Selecting
-the exact match clears its preference, even if it is the only row.
-Pressing TAB at the prompt with no row selected leaves the preference
-unchanged.  Both keys use the input that produced the displayed list.
+popups, which bypass ~completion-in-region~.  Corfu learns when you
+insert a selected row with RET or TAB,
+even if the name matches your input exactly.  Automatic confirmation
+and TAB at the prompt without a selected row leave history unchanged.
 
-Keys include the completion category, field prefix (such as a directory),
-and exact input of 1 to 64 characters.  Minibuffers also use the history
-variable, and ordinary buffers use the major mode.  Sources sharing all
+Nucleo separates selections by completion category and field prefix,
+such as a directory.  Minibuffers also use the history variable,
+and ordinary buffers use the major mode.  Sources sharing all
 these values share choices.  Minibuffers that disable history with ~t~
-are excluded.  The mode stores at most 200 choices in memory and does
-not configure Savehist.  To clear them, evaluate
+are excluded.  The mode keeps the 200 most recent distinct pairs of source
+and candidate in memory.  It does not configure Savehist.  To clear them, evaluate
 ~(setq nucleo-completion-query-history nil)~.
 
 ** Corfu and Vertico Sorting
@@ -944,12 +937,13 @@ After rebuilding the module, restart graphical Emacs and check:
 - Enable ~nucleo-completion-query-history-mode~ and select a lower-scoring
   match that the frontend will not reorder.  Repeat the same input and
   check that the selection comes first with its original score band.
-  Switch to an unrelated input and check that normal ranking returns.
+  Type an input that excludes the selected candidate and check that
+  it stays out of the results.
 - Enable ~corfu-auto~ and query history.  Set ~corfu-auto-prefix~ to 1
   for this check.  Select ~symbol-value~ for ~symv~ with RET.  Check
-  that it comes first for ~s~ and ~sy~.  Select ~save-buffer~ for ~s~
-  with TAB.  Check that ~save-buffer~ now precedes ~symbol-value~ for
-  ~s~ and that ~symbol-value~ still comes first for ~sy~.
+  that it comes first for ~s~, ~sv~, and ~sval~.  Select ~save-buffer~
+  for ~sav~ with TAB.  Check that ~save-buffer~ precedes ~symbol-value~
+  for ~sv~ and that ~symbol-value~ still comes first for ~sy~.
 - Select ~bare-symbol~ for ~sym~.  Check that it appears above prefix
   matches for ~sy~.  Repeat in ~M-:~.
 - Combine history sorting and language search with at least 4,096 candidates.

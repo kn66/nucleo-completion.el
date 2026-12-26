@@ -1,4 +1,4 @@
-;;; nucleo-completion-query-history.el --- Learn selections by input  -*- lexical-binding: t -*-
+;;; nucleo-completion-query-history.el --- Promote recent selections  -*- lexical-binding: t -*-
 
 ;; Copyright (C) 2026
 ;; SPDX-License-Identifier: GPL-3.0-or-later
@@ -22,39 +22,24 @@
 (defvar nucleo-completion-query-history-mode)
 
 (defvar nucleo-completion-query-history nil
-  "Recent pairs of completion keys and selected candidate names.")
+  "Distinct (KEY . NAME) pairs, most recently selected first.")
 
 (defun nucleo-completion--make-query-key (prefix pattern table pred)
-  "Identify PATTERN under PREFIX by source and category of TABLE and PRED."
-  (when (and (not (string-empty-p pattern)) (<= (length pattern) 64)
+  "Return the source key for nonempty PATTERN under PREFIX.
+Ask TABLE for its category with the full input and PRED."
+  (when (and (not (string-empty-p pattern))
              (not (and (minibufferp) (eq minibuffer-history-variable t))))
     (list (if (minibufferp) 'minibuffer 'buffer)
           (if (minibufferp) minibuffer-history-variable major-mode)
           (completion-metadata-get
            (completion-metadata (concat prefix pattern) table pred) 'category)
-          (substring-no-properties prefix)
-          (substring-no-properties pattern))))
+          (substring-no-properties prefix))))
 
 (defun nucleo-completion--learned-choices (key)
-  "Return distinct names learned for KEY and extensions of its pattern.
-The exact selection comes first, then longer inputs in recency order."
+  "Return names selected under KEY, most recent first."
   (when key
-    (pcase-let ((`(,source ,history ,category ,prefix ,pattern) key)
-                (exact nil)
-                (extensions nil))
-      (pcase-dolist (`((,saved-source ,saved-history ,saved-category
-                        ,saved-prefix ,input) . ,choice)
-                     nucleo-completion-query-history)
-        (when (and (eq source saved-source)
-                   (equal history saved-history)
-                   (equal category saved-category)
-                   (equal prefix saved-prefix)
-                   (string-prefix-p pattern input))
-          (if (equal pattern input)
-              (setq exact choice)
-            (push choice extensions))))
-      (setq extensions (nreverse extensions))
-      (delete-dups (if exact (cons exact extensions) extensions)))))
+    (cl-loop for (source . name) in nucleo-completion-query-history
+             when (equal source key) collect name)))
 
 (defun nucleo-completion--promote-choices (choices matches)
   "Move the first live row for each of CHOICES to the front of MATCHES.
@@ -71,23 +56,26 @@ cells with the completion table."
    (t
     ;; Fill one slot per name with the actual row from the table.
     (let ((pending (make-hash-table :test #'equal))
+          (cursor matches)
           promoted remaining)
       (dolist (choice (reverse choices))
         (push nil promoted)
         (puthash choice promoted pending))
-      (while (and matches (> (hash-table-count pending) 0))
-        (let* ((row (pop matches))
-               (slot (gethash row pending)))
-          (if slot
-              (progn
-                (setcar slot row)
-                (remhash row pending))
-            (push row remaining))))
+      ;; Many remembered names may be absent.  Copy only the rows
+      ;; before each hit and share the entire tail after the last one.
+      (while (and cursor (> (hash-table-count pending) 0))
+        (when-let* ((row (car cursor))
+                    (slot (gethash row pending)))
+          (setcar slot row)
+          (remhash row pending)
+          (while (not (eq matches cursor))
+            (push (pop matches) remaining))
+          (pop matches))
+        (setq cursor (cdr cursor)))
       (nconc (delq nil promoted) (nreverse remaining) matches)))))
 
 (defun nucleo-completion--remember-choice (result value)
-  "Remember the selected candidate VALUE from RESULT.
-Selecting the input itself clears its previous preference."
+  "Move the selected candidate VALUE from RESULT to the front of history."
   (when-let* ((nucleo-completion-query-history-mode)
               (result)
               (context (nucleo-completion--result-context result))
@@ -97,12 +85,9 @@ Selecting the input itself clears its previous preference."
               ((string-prefix-p prefix value))
               (choice (substring-no-properties value (length prefix)))
               ((member choice (nucleo-completion--result-candidates result))))
-    (let ((others (cl-remove key nucleo-completion-query-history
-                             :key #'car :test #'equal)))
+    (let ((entry (cons key choice)))
       (setq nucleo-completion-query-history
-            (if (equal choice (nucleo-completion--result-pattern result))
-                others
-              (cons (cons key choice) (seq-take others 199)))))))
+            (take 200 (cons entry (remove entry nucleo-completion-query-history)))))))
 
 (defun nucleo-completion--ranked-query (input)
   "Return the saved ranking only if it describes the entire INPUT.
@@ -316,8 +301,7 @@ SETUP receives START, END, TABLE and PRED after the first ranking."
 
 ;;;###autoload
 (define-minor-mode nucleo-completion-query-history-mode
-  "Promote the last selection for this input.
-Then promote selections for longer inputs starting with it, most recent first.
+  "Promote matching candidates by recency for nonempty input.
 Use the active minibuffer history or major mode, category and field
 prefix to separate sources.  Keep up to 200 choices in memory."
   :global t :group 'nucleo-completion

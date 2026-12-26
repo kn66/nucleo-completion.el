@@ -122,9 +122,9 @@
       (should-not (text-properties-at 0 (cdar nucleo-completion-query-history)))
       (should (equal (funcall rank "alp") '("alpc" "alpa" "alpb")))
       (nucleo-completion--remember-choice nucleo-completion--saved-result "alpb")
-      (should (= 1 (length nucleo-completion-query-history)))
-      (should (equal (funcall rank "alp") '("alpb" "alpa" "alpc")))
-      (should (equal (funcall rank "al") '("alpb" "alpa" "alpc")))
+      (should (= 2 (length nucleo-completion-query-history)))
+      (should (equal (funcall rank "alp") '("alpb" "alpc" "alpa")))
+      (should (equal (funcall rank "al") '("alpb" "alpc" "alpa")))
       (let ((major-mode 'emacs-lisp-mode))
         (should (equal (funcall rank "alp") table)))
       (let ((nucleo-completion-query-history-mode nil))
@@ -136,7 +136,7 @@
       (should (= 200 (length nucleo-completion-query-history)))
       (should (equal (funcall rank "alp") table)))))
 
-(ert-deftest nucleo-completion-query-history-prefix-test ()
+(ert-deftest nucleo-completion-query-history-recency-test ()
   "Skip missing choices and promote each name once in the same context."
   (with-temp-buffer
     (let* ((nucleo-completion-query-history-mode t)
@@ -151,10 +151,23 @@
                      '("alpc" "alpdz" "alpb" "alpa" "alpb")))
       (should (equal (nucleo-completion-all-completions
                       "al" rows (lambda (row) (not (equal row "alpdz"))))
-                     '("alpb" "alpc" "alpa" "alpb")))
+                     '("alpc" "alpb" "alpa" "alpb")))
       (should (equal (nucleo-completion-all-completions "" rows) rows))
       (let ((major-mode 'emacs-lisp-mode))
         (should (equal (nucleo-completion-all-completions "a" rows) rows))))))
+
+(ert-deftest nucleo-completion-query-history-long-input-test ()
+  "A long query can teach a choice and recall it under a different spelling."
+  (with-temp-buffer
+    (let* ((nucleo-completion-query-history-mode t)
+           (nucleo-completion-query-history nil)
+           (input (make-string 65 ?a))
+           (name (concat input "-second"))
+           (rows (list (concat input "-first") name)))
+      (nucleo-completion-all-completions input rows)
+      (nucleo-completion--remember-choice nucleo-completion--saved-result name)
+      (should (equal (car (nucleo-completion-all-completions "a" rows)) name))
+      (should (equal (car (nucleo-completion-all-completions input rows)) name)))))
 
 (ert-deftest nucleo-completion-query-history-minibuffer-priority-test ()
   (with-temp-buffer
@@ -240,7 +253,7 @@
             (should (< (nucleo-completion--candidate-score (car all))
                        (nucleo-completion--candidate-score (cadr all))))))))))
 
-(ert-deftest nucleo-completion-query-history-prefix-highlight-test ()
+(ert-deftest nucleo-completion-query-history-recency-highlight-test ()
   "Multiple promoted rows retain highlights outside the original top results."
   (skip-unless (nucleo-completion--module-ready-p))
   (with-temp-buffer
@@ -395,7 +408,7 @@ learning only after `cl-letf' restores the original definitions."
       (should (equal nucleo-completion-query-history (list other))))))
 
 (ert-deftest nucleo-completion-query-history-file-auto-confirm-test ()
-  "Preserve the expanded file's preference only on automatic confirmation."
+  "Record an exact file name only when explicitly selected."
   (with-temp-buffer
     (let* ((directory (make-temp-file "nucleo-history-" t))
            (default-directory (file-name-as-directory directory))
@@ -428,10 +441,8 @@ learning only after `cl-letf' restores the original definitions."
                     (nucleo-completion-query-history (list other)))
                 (setq automatic (equal ignored '(".o" ".c")))
                 (nucleo-completion--region-query complete 1 1 table)
-                ;; With alternatives visible, explicitly choosing the exact
-                ;; name still clears its preference.
-                (should (equal nucleo-completion-query-history
-                               (and automatic (list other)))))))
+                (should (equal (mapcar #'cdr nucleo-completion-query-history)
+                               (if automatic '("alpbmore") '("alpb" "alpbmore")))))))
         (delete-directory directory t)))))
 
 (ert-deftest nucleo-completion-query-history-identical-rows-auto-confirm-test ()
@@ -476,7 +487,8 @@ learning only after `cl-letf' restores the original definitions."
                          (cadr matches) 'finished)))))
       (nucleo-completion--region-query complete 1 1 rows)
       (should (eq selected 'second))
-      (should-not nucleo-completion-query-history))))
+      (should (equal (mapcar #'cdr nucleo-completion-query-history)
+                     '("alpb" "alpbmore"))))))
 
 (ert-deftest nucleo-completion-query-history-interrupted-automatic-insertion-test ()
   (with-temp-buffer
@@ -602,7 +614,9 @@ learning only after `cl-letf' restores the original definitions."
               (funcall finish)))
           (should (equal calls '(("alpb" finished))))
           (should (equal nucleo-completion-query-history
-                         (unless (memq action '(RET TAB)) (list prior)))))))))
+                         (if (memq action '(RET TAB))
+                             (list (cons (car prior) "alpb") prior)
+                           (list prior)))))))))
 
 (ert-deftest nucleo-completion-query-history-corfu-operator-test ()
   "Learn the displayed query even when TAB interprets the selected name as a pattern."
@@ -671,7 +685,8 @@ learning only after `cl-letf' restores the original definitions."
                (run-hooks 'minibuffer-setup-hook)
                (run-hooks 'pre-command-hook)
                choice))
-            (should (equal nucleo-completion-query-history (unless exact prior)))))))))
+            (should (equal nucleo-completion-query-history
+                           (if exact (cons (cons key input) prior) prior)))))))))
 
 (ert-deftest nucleo-completion-query-history-initial-exact-popup-test ()
   (dolist (key '(RET TAB))
@@ -695,7 +710,8 @@ learning only after `cl-letf' restores the original definitions."
           (when (eq key 'TAB)
             (nucleo-completion-try-completion "alpb" rows nil 4)))
         (funcall (plist-get props :exit-function) "alpb" 'finished)
-        (should-not nucleo-completion-query-history)))))
+        (should (equal (mapcar #'cdr nucleo-completion-query-history)
+                       '("alpb" "alpbmore")))))))
 
 (ert-deftest nucleo-completion-query-history-explicit-exact-region-test ()
   (with-temp-buffer
@@ -710,7 +726,8 @@ learning only after `cl-letf' restores the original definitions."
                        (funcall (plist-get completion-extra-properties :exit-function)
                                 "alp" 'finished))))
       (nucleo-completion--region-query complete 1 1 rows)
-      (should-not nucleo-completion-query-history))))
+      (should (equal (mapcar #'cdr nucleo-completion-query-history)
+                     '("alp" "alpb"))))))
 
 (ert-deftest nucleo-completion-query-history-interrupted-exact-insertion-test ()
   (dolist (rows '(("alp" "altar") ("alp" "alpb")))
@@ -803,10 +820,10 @@ learning only after `cl-letf' restores the original definitions."
       (nucleo-completion--remember-choice nucleo-completion--saved-result "alpb")
       (should (equal (nucleo-completion-all-completions "alp" rows) '("alpb" "alp")))
       (nucleo-completion--remember-choice nucleo-completion--saved-result "alp")
-      (should (equal nucleo-completion-query-history (list other)))
+      (should (equal (mapcar #'cdr nucleo-completion-query-history) '("alp" "alpb")))
       (should (equal (nucleo-completion-all-completions "alp" rows) rows))
       (nucleo-completion--remember-choice nucleo-completion--saved-result "alp")
-      (should (equal nucleo-completion-query-history (list other))))))
+      (should (equal (mapcar #'cdr nucleo-completion-query-history) '("alp" "alpb"))))))
 
 (ert-deftest nucleo-completion-query-history-empty-region-test ()
   (with-temp-buffer
@@ -868,30 +885,23 @@ learning only after `cl-letf' restores the original definitions."
   (with-temp-buffer
     (let* ((nucleo-completion-query-history-mode t)
            (rows '("alpa" "alpb"))
-           (short (nucleo-completion--make-query-key "" "al" rows nil))
-           (long (nucleo-completion--make-query-key "" "alp" rows nil))
-           (nucleo-completion-query-history
-            (list (cons short "alpb") (cons long "alpa"))))
+           (key (nucleo-completion--make-query-key "" "al" rows nil))
+           (nucleo-completion-query-history (list (cons key "alpb") (cons key "alpa"))))
       (should (equal (nucleo-completion-all-completions "al" rows) '("alpb" "alpa")))
       (cl-letf (((symbol-function 'input-pending-p) (lambda (&rest _) t)))
-        (should-not (nucleo-completion-all-completions "alp" rows))
-        (should-not (nucleo-completion-try-completion "alp" rows nil 3))
-        ;; Changing a longer query also invalidates the shorter snapshot.
-        (setq nucleo-completion-query-history
-              (list (cons short "alpb") (cons long "alpb")))
-        (should-not (nucleo-completion-all-completions "al" rows)))
-      ;; A fresh snapshot with the same preferences permits the fast path.
-      (should (equal (nucleo-completion-all-completions "al" rows) '("alpb" "alpa")))
-      (cl-letf (((symbol-function 'input-pending-p) (lambda (&rest _) t)))
+        ;; An extension can reuse the ranking until another selection changes it.
         (should (equal (nucleo-completion-all-completions "alp" rows)
-                       '("alpb" "alpa")))))))
+                       '("alpb" "alpa")))
+        (setq nucleo-completion-query-history (reverse nucleo-completion-query-history))
+        (should-not (nucleo-completion-all-completions "alp" rows))
+        (should-not (nucleo-completion-try-completion "alp" rows nil 3))))))
 
 (ert-deftest nucleo-completion-query-history-snapshot-scope-test ()
   (with-temp-buffer
     (let* ((nucleo-completion-query-history-mode t)
            (rows '("alpa" "alpb"))
            (key (nucleo-completion--make-query-key "" "alp" rows nil))
-           (other (nucleo-completion--make-query-key "" "al" rows nil))
+           (other (nucleo-completion--make-query-key "/other/" "al" rows nil))
            (nucleo-completion-query-history (list (cons key "alpb") (cons other "alpa"))))
       (nucleo-completion-all-completions "alp" rows)
       (let ((context (nucleo-completion--result-context nucleo-completion--saved-result)))
@@ -929,8 +939,8 @@ learning only after `cl-letf' restores the original definitions."
                        (list (cons (nucleo-completion--make-query-key "" "alp" rows nil)
                                    "alpb"))))
         (funcall (plist-get (car sessions) :exit-function) "alpa" 'finished)
-        (should (equal (caar nucleo-completion-query-history)
-                       (nucleo-completion--make-query-key "" "a" rows nil)))))))
+        (should (equal (mapcar #'cdr nucleo-completion-query-history)
+                       '("alpa" "alpb")))))))
 
 (provide 'nucleo-completion-query-history-tests)
 ;;; nucleo-completion-query-history-tests.el ends here

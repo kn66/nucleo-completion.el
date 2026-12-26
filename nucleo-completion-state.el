@@ -209,7 +209,8 @@ or Unicode normalization, and expanders can add matches as we type."
               (nucleo-completion--result-context result)
               table pred completion-regexp-list))
     ;; Ask for metadata only after checking the source.  Display needs
-    ;; the same preferences, while learning requires the full key to match.
+    ;; the same preferences.  Learning also requires the same source
+    ;; and pattern, since the source key excludes the pattern.
     (let* ((context (nucleo-completion--result-context result))
            (previous (nucleo-completion--result-pattern result))
            (candidates (nucleo-completion--result-candidates result))
