@@ -214,6 +214,10 @@ If a matching module is already loaded, do nothing.  Otherwise,
 try the normal search paths before downloading a prebuilt module.
 If an incompatible module is resident, restart Emacs after installation.
 
+When `nucleo-completion-module-file' is set, never download a module,
+even with FORCE.  If the module is unavailable, report the problem
+and return nil, or signal a user error when called interactively.
+
 When called interactively, ask before downloading or replacing a
 module.  With prefix argument FORCE, replace an existing installed
 module.  Lisp calls install without confirmation because calling
@@ -228,14 +232,20 @@ Return non-nil when the module API is available after the attempt."
       (unless (nucleo-completion--dynamic-modules-supported-p)
         (user-error "This Emacs was built without dynamic module support"))
       (nucleo-completion--load-module))
-    (when (or force (not (nucleo-completion--module-ready-p)))
+    (cond
+     (nucleo-completion-module-file
+      (unless (nucleo-completion--module-ready-p)
+        (funcall (if interactive #'user-error #'message)
+                 "Fix `nucleo-completion-module-file' (%s) or set it to nil for automatic installation"
+                 nucleo-completion-module-file)))
+     ((or force (not (nucleo-completion--module-ready-p)))
       (let* ((destination (nucleo-completion--current-installed-module-file))
              (skip-confirm (or no-confirm (not interactive)))
              (replace-existing
               (and skip-confirm destination (file-exists-p destination))))
         (nucleo-completion-install-module
          (or force replace-existing)
-         skip-confirm))))
+         skip-confirm)))))
   (nucleo-completion--module-ready-p))
 
 (provide 'nucleo-completion-install)

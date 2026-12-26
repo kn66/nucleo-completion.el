@@ -246,6 +246,9 @@ on Linux, use the path to your checkout's release build.
 #+end_src
 
 Emacs tries only that file and skips automatic installation prompts.
+With this setting, ~nucleo-completion-ensure-module~ never downloads a
+module, even with a prefix argument.  A failed load returns ~nil~ in
+Lisp and reports a user error when called interactively.
 If loading fails, check ~*Messages*~ or ~nucleo-completion-module-load-errors~.
 Set the option to ~nil~ to restore automatic discovery.  Restart Emacs
 to switch builds after loading a module.
