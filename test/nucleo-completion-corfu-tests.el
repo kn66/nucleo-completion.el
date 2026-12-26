@@ -110,7 +110,7 @@ without drawing a child frame, so these tests also work in batch Emacs."
                          '("symbol-file" "bare-symbol"))))))))
 
 (ert-deftest nucleo-completion-corfu-candidate-recency-test ()
-  "Remember abbreviations while promoting only one row across queries."
+  "Rank all related inputs, with exact choices ahead of abbreviations."
   (nucleo-completion-tests--with-corfu
     (skip-unless (require 'corfu-auto nil t))
     (let* ((corfu-auto-prefix 1)
@@ -121,15 +121,16 @@ without drawing a child frame, so these tests also work in batch Emacs."
         (dolist (step '(("symv" nil "symbol-value")
                         ("s" ("symbol-value"))
                         ("sy" ("symbol-value"))
-                        ("sval" ("symbol-value"))
-                        ("sv" ("symbol-value" "sv-mode") "symbol-value")
+                        ("sval" ("sval-mode"))
+                        ("sv" ("symbol-value" "sv-mode"))
                         ("sav" nil "save-buffer")
                         ("bsv" nil "basic-save-buffer")
-                        ("sv" ("symbol-value" "sv-mode"))
+                        ("sv" ("save-buffer" "symbol-value" "sv-mode") "symbol-value")
+                        ("sv" ("symbol-value" "save-buffer" "sv-mode"))
                         ("sav" ("save-buffer"))
                         ("save-buffer" ("save-buffer"))
                         ("sv" ("symbol-value") "save-buffer")
-                        ("sv" ("save-buffer" "sv-mode"))
+                        ("sv" ("save-buffer" "symbol-value" "sv-mode"))
                         ("symv" ("symbol-value"))))
           (pcase-let ((`(,input ,top ,selection) step))
             (erase-buffer)

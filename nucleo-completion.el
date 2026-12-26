@@ -466,13 +466,15 @@ Return (BASE-SIZE CANDIDATES TOP-INFO MAX-SCORE) for highlighting."
                           'regexp-only
                         (nucleo-completion--max-score top-info scores)))
            (ranked (nucleo-completion--bundle-candidates bundle))
-           (matches (nucleo-completion--promote-choice choices ranked (and key pattern))))
-      ;; Only the first row can come from outside the native highlight limit.
-      ;; Keep the original maximum for its score band.
-      (when (and module-p (not (eq matches ranked)) (> (or highlight-limit 0) 0)
-                 (not (assoc (car matches) top-info)))
-        (let ((extra (nucleo-completion--module-completion-results
-                      prefix pattern (list (car matches)) nil 1 nil)))
+           (matches (nucleo-completion--promote-choices choices ranked (and key pattern))))
+      ;; A literal match and learned rows can move into the highlight
+      ;; window.  Fetch missing indices together, keeping the original max.
+      (when (and module-p (not (eq matches ranked)) (> (or highlight-limit 0) 0))
+        (when-let* ((missing (cl-loop for row in matches
+                                      repeat (min highlight-limit (1+ (length choices)))
+                                      unless (assoc row top-info) collect row))
+                    (extra (nucleo-completion--module-completion-results
+                            prefix pattern missing nil (length missing) nil)))
           (setq top-info (append (nucleo-completion--bundle-top-info extra) top-info))))
       (if matches
           (nucleo-completion--record-current-result

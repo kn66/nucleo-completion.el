@@ -123,8 +123,8 @@
       (should (equal (funcall rank "alp") '("alpc" "alpa" "alpb")))
       (nucleo-completion--remember-choice nucleo-completion--saved-result "alpb")
       (should (= 2 (length nucleo-completion-query-history)))
-      (should (equal (funcall rank "alp") '("alpb" "alpa" "alpc")))
-      (should (equal (funcall rank "al") '("alpb" "alpa" "alpc")))
+      (should (equal (funcall rank "alp") '("alpb" "alpc" "alpa")))
+      (should (equal (funcall rank "al") '("alpb" "alpc" "alpa")))
       (let ((major-mode 'emacs-lisp-mode))
         (should (equal (funcall rank "alp") table)))
       (let ((nucleo-completion-query-history-mode nil))
@@ -137,7 +137,7 @@
       (should (equal (funcall rank "alp") table)))))
 
 (ert-deftest nucleo-completion-query-history-recency-test ()
-  "Promote one live row and keep the order of all other rows."
+  "Promote each learned name once and keep duplicate rows in the list."
   (with-temp-buffer
     (let* ((nucleo-completion-query-history-mode t)
            (completion-lazy-hilit t)
@@ -148,17 +148,39 @@
         (nucleo-completion-all-completions (car step) rows)
         (nucleo-completion--remember-choice nucleo-completion--saved-result (cadr step)))
       (should (equal (nucleo-completion-all-completions "a" rows)
-                     '("alpc" "alpa" "alpb" "alpdz" "alpb")))
+                     '("alpc" "alpdz" "alpb" "alpa" "alpb")))
       (should (equal (nucleo-completion-all-completions
                       "al" rows (lambda (row) (not (equal row "alpdz"))))
-                     '("alpb" "alpa" "alpc" "alpb")))
-      ;; Excluding the choice for "al" falls back to the newest live name.
+                     '("alpb" "alpc" "alpa" "alpb")))
+      ;; Missing names do not displace live prefix matches.
       (should (equal (nucleo-completion-all-completions
                       "al" rows (lambda (row) (not (equal row "alpb"))))
-                     '("alpc" "alpa" "alpdz")))
+                     '("alpdz" "alpc" "alpa")))
       (should (equal (nucleo-completion-all-completions "" rows) rows))
       (let ((major-mode 'emacs-lisp-mode))
         (should (equal (nucleo-completion-all-completions "a" rows) rows))))))
+
+(ert-deftest nucleo-completion-query-history-command-abbreviation-test ()
+  "Only related inputs may reorder the command list for re."
+  (with-temp-buffer
+    (let* ((nucleo-completion-query-history-mode t)
+           (nucleo-completion-query-history nil)
+           (rows '("restart-emacs" "repeat" "recentf" "recompile"
+                   "remember" "rgrep" "vertico-posframe-mode"))
+           (rank (lambda (input) (nucleo-completion-all-completions input rows)))
+           (original (funcall rank "re")))
+      ;; The letters r and e occur inside the saved input, but not at its start.
+      (funcall rank "vertico-posframe")
+      (nucleo-completion--remember-choice nucleo-completion--saved-result
+                                          "vertico-posframe-mode")
+      (should (equal (funcall rank "re") original))
+      ;; The most recent choices are deliberately the weakest matches.
+      (dolist (step '(("re" "recentf") ("re" "restart-emacs")
+                      ("rec" "recompile") ("rem" "remember") ("rgre" "rgrep")))
+        (funcall rank (car step))
+        (nucleo-completion--remember-choice nucleo-completion--saved-result (cadr step)))
+      (should (equal (take 5 (funcall rank "re"))
+                     '("restart-emacs" "recentf" "remember" "recompile" "rgrep"))))))
 
 (ert-deftest nucleo-completion-query-history-long-input-test ()
   "A long query can teach a choice and recall it under a different spelling."
@@ -258,7 +280,7 @@
                        (nucleo-completion--candidate-score (cadr all))))))))))
 
 (ert-deftest nucleo-completion-query-history-recency-highlight-test ()
-  "The promoted row and original leader keep their own highlights."
+  "Promoted rows outside the original highlight window keep their scores."
   (skip-unless (nucleo-completion--module-ready-p))
   (with-temp-buffer
     (let* ((nucleo-completion-query-history-mode t)
@@ -273,13 +295,12 @@
         (nucleo-completion--remember-choice nucleo-completion--saved-result
                                             (concat "zigalp" suffix)))
       (let ((top (take 2 (nucleo-completion-all-completions "alp" rows))))
-        (should (equal top '("zigalpd" "alpa")))
-        (should (memq 'nucleo-completion-low-score-face
-                      (ensure-list (get-text-property 0 'face (car top)))))
-        (should (memq 'completions-common-part
-                      (ensure-list (get-text-property 3 'face (car top)))))
-        (should (memq 'completions-common-part
-                      (ensure-list (get-text-property 0 'face (cadr top)))))))))
+        (should (equal top '("zigalpd" "zigalpc")))
+        (dolist (row top)
+          (should (memq 'nucleo-completion-low-score-face
+                        (ensure-list (get-text-property 0 'face row))))
+          (should (memq 'completions-common-part
+                        (ensure-list (get-text-property 3 'face row)))))))))
 
 (ert-deftest nucleo-completion-query-history-language-match-test ()
   (with-temp-buffer
@@ -826,7 +847,7 @@ learning only after `cl-letf' restores the original definitions."
                        '("alp" "alpb" "alpc")))
         (nucleo-completion--remember-choice nucleo-completion--saved-result "alpc")
         (should (equal (nucleo-completion-all-completions "alp" rows)
-                       '("alp" "alpb" "alpc")))
+                       '("alp" "alpc" "alpb")))
         (should (equal (nucleo-completion-all-completions "al" rows)
                        '("alpc" "alpb" "alp")))
         (let ((nucleo-completion-query-history-mode nil))
@@ -892,7 +913,7 @@ learning only after `cl-letf' restores the original definitions."
   (with-temp-buffer
     (let* ((nucleo-completion-query-history-mode t)
            (rows '("alpa" "alpb"))
-           (key (nucleo-completion--make-query-key "" "al" rows nil))
+           (key (nucleo-completion--make-query-key "" "alp" rows nil))
            (nucleo-completion-query-history (list (cons key "alpb") (cons key "alpa"))))
       (should (equal (nucleo-completion-all-completions "al" rows) '("alpb" "alpa")))
       (cl-letf (((symbol-function 'input-pending-p) (lambda (&rest _) t)))
@@ -903,13 +924,29 @@ learning only after `cl-letf' restores the original definitions."
         (should-not (nucleo-completion-all-completions "alp" rows))
         (should-not (nucleo-completion-try-completion "alp" rows nil 3))))))
 
+(ert-deftest nucleo-completion-query-history-interrupted-fuzzy-test ()
+  "Reject stale rows when extending an abbreviation changes history order."
+  (with-temp-buffer
+    (let ((nucleo-completion-query-history-mode t)
+          (nucleo-completion-query-history nil)
+          (rows '("sv-mode" "save-buffer" "symbol-value")))
+      (dolist (step '(("sv" "symbol-value") ("sav" "save-buffer")))
+        (nucleo-completion-all-completions (car step) rows)
+        (nucleo-completion--remember-choice nucleo-completion--saved-result (cadr step)))
+      (should (equal (nucleo-completion-all-completions "s" rows)
+                     '("save-buffer" "symbol-value" "sv-mode")))
+      (cl-letf (((symbol-function 'input-pending-p) (lambda (&rest _) t)))
+        (should-not (nucleo-completion-all-completions "sv" rows)))
+      (should (equal (nucleo-completion-all-completions "sv" rows)
+                     '("symbol-value" "save-buffer" "sv-mode"))))))
+
 (ert-deftest nucleo-completion-query-history-interrupted-exact-test ()
   "An interrupted extension can turn a lower row into an exact match."
   (with-temp-buffer
     (let ((nucleo-completion-query-history-mode t)
           (nucleo-completion-query-history nil)
           (rows '("alpb" "alp")))
-      (nucleo-completion-all-completions "al" rows)
+      (nucleo-completion-all-completions "alp" rows)
       (nucleo-completion--remember-choice nucleo-completion--saved-result "alpb")
       (should (equal (nucleo-completion-all-completions "al" rows) rows))
       (cl-letf (((symbol-function 'input-pending-p) (lambda (&rest _) t)))

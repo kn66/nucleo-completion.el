@@ -23,7 +23,7 @@
 (declare-function nucleo-completion--make-query-key "nucleo-completion-query-history"
                   (prefix pattern table pred))
 (declare-function nucleo-completion--learned-choices "nucleo-completion-query-history" (key))
-(declare-function nucleo-completion--promote-choice "nucleo-completion-query-history"
+(declare-function nucleo-completion--promote-choices "nucleo-completion-query-history"
                   (choices matches pattern))
 
 (defvar-local nucleo-completion--filtering-p nil
@@ -248,10 +248,10 @@ or Unicode normalization, and expanders can add matches as we type."
                                  candidate)
                        into matches
                        ;; A longer input can make a different row exact or
-                       ;; filter out the previously promoted candidate.
+                       ;; filter out previously promoted candidates.
                        finally return
                        (if key
-                           (nucleo-completion--promote-choice
+                           (nucleo-completion--promote-choices
                             (nucleo-completion--context-choices context) matches pattern)
                          matches))))))))))
 
