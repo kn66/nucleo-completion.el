@@ -34,6 +34,17 @@
   "Ranked candidates before highlighting and attaching the base size."
   prefix pattern candidates context base-size top-info literal-insertion corfu-input)
 
+(cl-defstruct (nucleo-completion--region-session
+               (:constructor nucleo-completion--make-region-session))
+  "Learning targets for one completion-in-region invocation.
+LISTING is the ranking behind a selection.  INSERTION is the proposed
+expanded text paired with the ranking that produced it, if available.
+PENDING-CHECK pairs the reason (exact or expansion) with the
+text a frontend may immediately recheck without offering a selection.
+CORFU-CHOICE pairs the selected text with the listing it came from.
+It survives the continuation probe that follows insertion by TAB."
+  buffer table listing insertion pending-check corfu-choice)
+
 (defvar-local nucleo-completion--saved-result nil
   "Last completed result available for interrupted completion in this buffer.")
 

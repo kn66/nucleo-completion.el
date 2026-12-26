@@ -81,6 +81,7 @@ module.  The package loads its dependencies automatically.
 | ~nucleo-completion-highlight.el~     | Highlight matching text                               |
 | ~nucleo-completion-state.el~         | Track completion state and reuse interrupted results  |
 | ~nucleo-completion-query-history.el~ | Rank selections by how their inputs match             |
+| ~nucleo-completion-corfu.el~         | Track Corfu selections and restore learned rankings    |
 
 Emacs loads ~nucleo-completion-install.el~ and ~nucleo-completion-isearch.el~
 on demand.  If you use a local checkout without generated autoloads, load

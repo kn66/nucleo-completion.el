@@ -716,6 +716,7 @@ interrupt expensive scoring."
   ;; Unload dependents first.  Emacs still lists this file as a dependent
   ;; until this hook returns.
   (dolist (feature '(nucleo-completion-query-history
+                     nucleo-completion-corfu
                      nucleo-completion-state
                      nucleo-completion-highlight
                      nucleo-completion-filter

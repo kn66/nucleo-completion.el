@@ -16,10 +16,8 @@
 (require 'nucleo-completion-core)
 (require 'nucleo-completion-match)
 (require 'nucleo-completion-state)
+(require 'nucleo-completion-corfu)
 
-(defvar corfu--index)
-(defvar corfu--base)
-(defvar corfu--candidates)
 (defvar nucleo-completion-query-history-mode)
 
 (defvar nucleo-completion-query-history nil
@@ -146,17 +144,6 @@ Capture the ranked field before the UI replaces it with the selection."
       (nucleo-completion--remember-choice result value))
     value))
 
-(cl-defstruct (nucleo-completion--region-session
-               (:constructor nucleo-completion--make-region-session))
-  "Learning targets for one completion-in-region invocation.
-LISTING is the ranking behind a selection.  INSERTION is the proposed
-expanded text paired with the ranking that produced it, if available.
-PENDING-CHECK pairs the reason (exact or expansion) with the
-text a frontend may immediately recheck without offering a selection.
-CORFU-CHOICE pairs the selected text with the listing it came from.
-It survives the continuation probe that follows insertion by TAB."
-  buffer table listing insertion pending-check corfu-choice)
-
 (defun nucleo-completion--automatic-confirmation-p (ranked input pending)
   "Whether RANKED for INPUT is an immediate recheck of PENDING."
   (when (and ranked pending (equal input (cdr pending)))
@@ -204,58 +191,6 @@ selection or newly typed text.  Wait for a fresh ranking in that case."
               (nucleo-completion--region-session-insertion session)
               (and expanded ranked (cons text ranked)))))))
 
-(defun nucleo-completion--corfu-compute (compute input table pred)
-  "Restore preferred rows after COMPUTE sorts INPUT for TABLE and PRED.
-Corfu moves prefix and exact matches forward even with identity sorting.
-Keep an explicitly navigated row selected when its index changes."
-  (let* ((previous nucleo-completion--saved-result)
-         (state (funcall compute input table pred))
-         (result (nucleo-completion--ranked-query (car input))))
-    (when (and result (not (eq result previous))
-               (eq table (nucleo-completion--context-table
-                          (nucleo-completion--result-context result))))
-      ;; Automatic completion passes this same input pair to setup.  An
-      ;; equal string from a different completion style must not teach us.
-      (setf (nucleo-completion--result-corfu-input result) input)
-      (when-let* ((rows (alist-get 'corfu--candidates state))
-                  (promoted (nucleo-completion--promote-choices
-                             (nucleo-completion--context-choices
-                              (nucleo-completion--result-context result))
-                             rows (nucleo-completion--result-pattern result)))
-                  ((not (eq promoted rows))))
-        (let ((index (alist-get 'corfu--index state)))
-          (when (and (natnump index) (not (eq index (alist-get 'corfu--preselect state))))
-            (setf (alist-get 'corfu--index state)
-                  (cl-position (nth index rows) promoted :test #'eq))))
-        (setf (alist-get 'corfu--candidates state) promoted)))
-    state))
-
-(defun nucleo-completion--corfu-insert (status)
-  "Save the selected row and its ranking before Corfu resets its index.
-RET finishes inside the insertion.  TAB passes nil as STATUS and
-checks for further completions before reporting the selection."
-  (when-let* (((memq status '(nil finished)))
-              (session (plist-get (nth 4 completion-in-region--data) :nucleo-session))
-              (listing (nucleo-completion--region-session-listing session))
-              ((>= corfu--index 0))
-              (row (nth corfu--index corfu--candidates)))
-    (setf (nucleo-completion--region-session-corfu-choice session)
-          (cons (concat corfu--base row) listing))))
-
-(defun nucleo-completion--corfu-exit (value status _candidates)
-  "Accept a finished Corfu VALUE only if it came from a selected row.
-Refresh, prompt TAB and initial confirmation can all report the same
-STATUS as a selection.  Corfu restores the session properties after
-teardown, so the original exit callback can still run in every case."
-  (when-let* (((eq status 'finished))
-              (session (plist-get completion-extra-properties :nucleo-session)))
-    (let ((choice (nucleo-completion--region-session-corfu-choice session)))
-      ;; Only the selected ranking can teach the shared exit callback.
-      (setf (nucleo-completion--region-session-corfu-choice session) nil
-            (nucleo-completion--region-session-insertion session) nil
-            (nucleo-completion--region-session-listing session)
-            (and choice (equal value (car choice)) (cdr choice))))))
-
 (defun nucleo-completion--region-query (complete start end table &optional pred listing)
   "Observe finished selections from COMPLETE for START, END, TABLE and PRED.
 LISTING is the ranking computed before an automatic popup opens."
@@ -286,19 +221,6 @@ LISTING is the ranking computed before an automatic popup opens."
       ;; later for the popup.  Its selection is explicit, even for one row.
       (prog1 (funcall complete start end table pred)
         (setf (nucleo-completion--region-session-pending-check session) nil)))))
-
-(defun nucleo-completion--corfu-setup (setup start end table pred)
-  "Track automatic Corfu completion which bypasses `completion-in-region'.
-SETUP receives START, END, TABLE and PRED after the first ranking."
-  (if (or (plist-get completion-extra-properties :nucleo-session)
-          (not (plist-get completion-extra-properties :corfu--state)))
-      (funcall setup start end table pred)
-    (let* ((state (plist-get completion-extra-properties :corfu--state))
-           (input (alist-get 'corfu--input state))
-           (result (and input (nucleo-completion--ranked-query (car input)))))
-      (nucleo-completion--region-query
-       setup start end table pred
-       (and result (eq input (nucleo-completion--result-corfu-input result)) result)))))
 
 (defun nucleo-completion--capture-region-query (request input table completion)
   "Route REQUEST for INPUT and TABLE to its session and return COMPLETION."
@@ -347,16 +269,9 @@ prefix to separate sources.  Keep up to 200 choices in memory."
       (progn
         (advice-add 'completing-read :around #'nucleo-completion--read-query)
         (advice-add 'completion-in-region :around #'nucleo-completion--region-query)
-        ;; Advice on an undefined function stays pending until Corfu loads.
-        (advice-add 'corfu--compute :around #'nucleo-completion--corfu-compute)
-        (advice-add 'corfu--setup :around #'nucleo-completion--corfu-setup)
-        (advice-add 'corfu--insert :before #'nucleo-completion--corfu-insert)
-        (advice-add 'corfu--exit-function :before #'nucleo-completion--corfu-exit))
+        (nucleo-completion--corfu-advice t))
     (setq nucleo-completion--query-history-generation (make-symbol "query-history"))
-    (advice-remove 'corfu--compute #'nucleo-completion--corfu-compute)
-    (advice-remove 'corfu--setup #'nucleo-completion--corfu-setup)
-    (advice-remove 'corfu--insert #'nucleo-completion--corfu-insert)
-    (advice-remove 'corfu--exit-function #'nucleo-completion--corfu-exit)
+    (nucleo-completion--corfu-advice nil)
     (advice-remove 'completing-read #'nucleo-completion--read-query)
     (advice-remove 'completion-in-region #'nucleo-completion--region-query)))
 
