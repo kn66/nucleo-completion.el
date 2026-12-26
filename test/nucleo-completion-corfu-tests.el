@@ -110,20 +110,27 @@ without drawing a child frame, so these tests also work in batch Emacs."
                          '("symbol-file" "bare-symbol"))))))))
 
 (ert-deftest nucleo-completion-corfu-candidate-recency-test ()
-  "Recall a candidate across abbreviations and move it up on reselection."
+  "Remember abbreviations while promoting only one row across queries."
   (nucleo-completion-tests--with-corfu
     (skip-unless (require 'corfu-auto nil t))
     (let* ((corfu-auto-prefix 1)
-           (rows '("sv-mode" "sval-mode" "symbolp" "save-buffer" "symbol-value"))
+           (rows '("sv-mode" "sval-mode" "symbolp" "save-buffer" "symbol-value"
+                   "basic-save-buffer"))
            (completion-at-point-functions (list (lambda () (list 1 (point) rows)))))
       (cl-letf (((symbol-function 'corfu--exhibit) #'corfu--update))
         (dolist (step '(("symv" nil "symbol-value")
-                        ("sv" ("symbol-value"))
-                        ("sval" ("symbol-value"))
-                        ("s" ("symbol-value") "save-buffer")
+                        ("s" ("symbol-value"))
                         ("sy" ("symbol-value"))
-                        ("sv" ("save-buffer" "symbol-value") "symbol-value")
-                        ("s" ("symbol-value" "save-buffer"))))
+                        ("sval" ("symbol-value"))
+                        ("sv" ("symbol-value" "sv-mode") "symbol-value")
+                        ("sav" nil "save-buffer")
+                        ("bsv" nil "basic-save-buffer")
+                        ("sv" ("symbol-value" "sv-mode"))
+                        ("sav" ("save-buffer"))
+                        ("save-buffer" ("save-buffer"))
+                        ("sv" ("symbol-value") "save-buffer")
+                        ("sv" ("save-buffer" "sv-mode"))
+                        ("symv" ("symbol-value"))))
           (pcase-let ((`(,input ,top ,selection) step))
             (erase-buffer)
             (insert input)
@@ -135,9 +142,7 @@ without drawing a child frame, so these tests also work in batch Emacs."
                   (corfu--goto (seq-position corfu--candidates selection))
                   (corfu-insert)
                   (should (equal (buffer-string) selection)))
-              (corfu-quit))))
-        (should (equal (mapcar #'cdr nucleo-completion-query-history)
-                       '("symbol-value" "save-buffer")))))))
+              (corfu-quit))))))))
 
 (ert-deftest nucleo-completion-corfu-expression-query-history-test ()
   "Corfu inside M-: learns the symbol field, not the entire expression."

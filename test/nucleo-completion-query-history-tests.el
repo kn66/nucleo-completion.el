@@ -123,8 +123,8 @@
       (should (equal (funcall rank "alp") '("alpc" "alpa" "alpb")))
       (nucleo-completion--remember-choice nucleo-completion--saved-result "alpb")
       (should (= 2 (length nucleo-completion-query-history)))
-      (should (equal (funcall rank "alp") '("alpb" "alpc" "alpa")))
-      (should (equal (funcall rank "al") '("alpb" "alpc" "alpa")))
+      (should (equal (funcall rank "alp") '("alpb" "alpa" "alpc")))
+      (should (equal (funcall rank "al") '("alpb" "alpa" "alpc")))
       (let ((major-mode 'emacs-lisp-mode))
         (should (equal (funcall rank "alp") table)))
       (let ((nucleo-completion-query-history-mode nil))
@@ -137,7 +137,7 @@
       (should (equal (funcall rank "alp") table)))))
 
 (ert-deftest nucleo-completion-query-history-recency-test ()
-  "Skip missing choices and promote each name once in the same context."
+  "Promote one live row and keep the order of all other rows."
   (with-temp-buffer
     (let* ((nucleo-completion-query-history-mode t)
            (completion-lazy-hilit t)
@@ -148,10 +148,14 @@
         (nucleo-completion-all-completions (car step) rows)
         (nucleo-completion--remember-choice nucleo-completion--saved-result (cadr step)))
       (should (equal (nucleo-completion-all-completions "a" rows)
-                     '("alpc" "alpdz" "alpb" "alpa" "alpb")))
+                     '("alpc" "alpa" "alpb" "alpdz" "alpb")))
       (should (equal (nucleo-completion-all-completions
                       "al" rows (lambda (row) (not (equal row "alpdz"))))
-                     '("alpc" "alpb" "alpa" "alpb")))
+                     '("alpb" "alpa" "alpc" "alpb")))
+      ;; Excluding the choice for "al" falls back to the newest live name.
+      (should (equal (nucleo-completion-all-completions
+                      "al" rows (lambda (row) (not (equal row "alpb"))))
+                     '("alpc" "alpa" "alpdz")))
       (should (equal (nucleo-completion-all-completions "" rows) rows))
       (let ((major-mode 'emacs-lisp-mode))
         (should (equal (nucleo-completion-all-completions "a" rows) rows))))))
@@ -254,7 +258,7 @@
                        (nucleo-completion--candidate-score (cadr all))))))))))
 
 (ert-deftest nucleo-completion-query-history-recency-highlight-test ()
-  "Multiple promoted rows retain highlights outside the original top results."
+  "The promoted row and original leader keep their own highlights."
   (skip-unless (nucleo-completion--module-ready-p))
   (with-temp-buffer
     (let* ((nucleo-completion-query-history-mode t)
@@ -269,12 +273,13 @@
         (nucleo-completion--remember-choice nucleo-completion--saved-result
                                             (concat "zigalp" suffix)))
       (let ((top (take 2 (nucleo-completion-all-completions "alp" rows))))
-        (should (equal top '("zigalpd" "zigalpc")))
-        (dolist (row top)
-          (should (memq 'nucleo-completion-low-score-face
-                        (ensure-list (get-text-property 0 'face row))))
-          (should (memq 'completions-common-part
-                        (ensure-list (get-text-property 3 'face row)))))))))
+        (should (equal top '("zigalpd" "alpa")))
+        (should (memq 'nucleo-completion-low-score-face
+                      (ensure-list (get-text-property 0 'face (car top)))))
+        (should (memq 'completions-common-part
+                      (ensure-list (get-text-property 3 'face (car top)))))
+        (should (memq 'completions-common-part
+                      (ensure-list (get-text-property 0 'face (cadr top)))))))))
 
 (ert-deftest nucleo-completion-query-history-language-match-test ()
   (with-temp-buffer
@@ -282,12 +287,12 @@
           (nucleo-completion-query-history nil)
           (nucleo-completion-regexp-only-match-priority 'after)
           (nucleo-completion-regexp-functions (list #'nucleo-completion-tests--nihon-regexp))
-          (rows '("nihon" "日本")))
-      (nucleo-completion-tests--with-mock-candidates '(("nihon" 128 nil))
+          (rows '("nihongo" "日本")))
+      (nucleo-completion-tests--with-mock-candidates '(("nihongo" 128 nil))
         (should (equal (nucleo-completion-all-completions "nihon" rows) rows))
         (nucleo-completion--remember-choice nucleo-completion--saved-result "日本")
         (should (equal (nucleo-completion-all-completions "nihon" rows)
-                       '("日本" "nihon")))))))
+                       '("日本" "nihongo")))))))
 
 (defmacro nucleo-completion-tests--with-query-history-advice (bindings &rest body)
   "Run BODY with learning advice installed on the functions in BINDINGS.
@@ -811,19 +816,21 @@ learning only after `cl-letf' restores the original definitions."
       (should (nucleo-completion--ranked-query "al")))))
 
 (ert-deftest nucleo-completion-query-history-exact-choice-test ()
+  "A literal match wins even over the choice for that very input."
   (with-temp-buffer
-    (let* ((nucleo-completion-query-history-mode t)
-           (rows '("alp" "alpb"))
-           (other (cons (nucleo-completion--make-query-key "" "al" rows nil) "alpb"))
-           (nucleo-completion-query-history (list other)))
-      (nucleo-completion-all-completions "alp" rows)
-      (nucleo-completion--remember-choice nucleo-completion--saved-result "alpb")
-      (should (equal (nucleo-completion-all-completions "alp" rows) '("alpb" "alp")))
-      (nucleo-completion--remember-choice nucleo-completion--saved-result "alp")
-      (should (equal (mapcar #'cdr nucleo-completion-query-history) '("alp" "alpb")))
-      (should (equal (nucleo-completion-all-completions "alp" rows) rows))
-      (nucleo-completion--remember-choice nucleo-completion--saved-result "alp")
-      (should (equal (mapcar #'cdr nucleo-completion-query-history) '("alp" "alpb"))))))
+    (let ((nucleo-completion-query-history-mode t)
+          (nucleo-completion-query-history nil)
+          (rows '("alpb" "alp" "alpc")))
+      (cl-letf (((symbol-function 'nucleo-completion--module-ready-p) (lambda () nil)))
+        (should (equal (nucleo-completion-all-completions "alp" rows)
+                       '("alp" "alpb" "alpc")))
+        (nucleo-completion--remember-choice nucleo-completion--saved-result "alpc")
+        (should (equal (nucleo-completion-all-completions "alp" rows)
+                       '("alp" "alpb" "alpc")))
+        (should (equal (nucleo-completion-all-completions "al" rows)
+                       '("alpc" "alpb" "alp")))
+        (let ((nucleo-completion-query-history-mode nil))
+          (should (equal (nucleo-completion-all-completions "alp" rows) rows)))))))
 
 (ert-deftest nucleo-completion-query-history-empty-region-test ()
   (with-temp-buffer
@@ -895,6 +902,19 @@ learning only after `cl-letf' restores the original definitions."
         (setq nucleo-completion-query-history (reverse nucleo-completion-query-history))
         (should-not (nucleo-completion-all-completions "alp" rows))
         (should-not (nucleo-completion-try-completion "alp" rows nil 3))))))
+
+(ert-deftest nucleo-completion-query-history-interrupted-exact-test ()
+  "An interrupted extension can turn a lower row into an exact match."
+  (with-temp-buffer
+    (let ((nucleo-completion-query-history-mode t)
+          (nucleo-completion-query-history nil)
+          (rows '("alpb" "alp")))
+      (nucleo-completion-all-completions "al" rows)
+      (nucleo-completion--remember-choice nucleo-completion--saved-result "alpb")
+      (should (equal (nucleo-completion-all-completions "al" rows) rows))
+      (cl-letf (((symbol-function 'input-pending-p) (lambda (&rest _) t)))
+        (should (equal (nucleo-completion-all-completions "alp" rows) '("alp" "alpb")))
+        (should-not (nucleo-completion--ranked-query "alp"))))))
 
 (ert-deftest nucleo-completion-query-history-snapshot-scope-test ()
   (with-temp-buffer

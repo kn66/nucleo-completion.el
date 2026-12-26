@@ -23,6 +23,8 @@
 (declare-function nucleo-completion--make-query-key "nucleo-completion-query-history"
                   (prefix pattern table pred))
 (declare-function nucleo-completion--learned-choices "nucleo-completion-query-history" (key))
+(declare-function nucleo-completion--promote-choice "nucleo-completion-query-history"
+                  (choices matches pattern))
 
 (defvar-local nucleo-completion--filtering-p nil
   "Non-nil while Nucleo is actively filtering completion candidates.")
@@ -209,8 +211,7 @@ or Unicode normalization, and expanders can add matches as we type."
               (nucleo-completion--result-context result)
               table pred completion-regexp-list))
     ;; Ask for metadata only after checking the source.  Display needs
-    ;; the same preferences.  Learning also requires the same source
-    ;; and pattern, since the source key excludes the pattern.
+    ;; the same preferences, while learning requires the full key to match.
     (let* ((context (nucleo-completion--result-context result))
            (previous (nucleo-completion--result-pattern result))
            (candidates (nucleo-completion--result-candidates result))
@@ -244,7 +245,15 @@ or Unicode normalization, and expanders can add matches as we type."
                                              term candidate))
                        collect (if (nucleo-completion--context-insertion-snapshot context)
                                    (copy-sequence candidate)
-                                 candidate))))))))))
+                                 candidate)
+                       into matches
+                       ;; A longer input can make a different row exact or
+                       ;; filter out the previously promoted candidate.
+                       finally return
+                       (if key
+                           (nucleo-completion--promote-choice
+                            (nucleo-completion--context-choices context) matches pattern)
+                         matches))))))))))
 
 (provide 'nucleo-completion-state)
 ;;; nucleo-completion-state.el ends here
