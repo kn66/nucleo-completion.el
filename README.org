@@ -295,11 +295,20 @@ The operator test also requires the Rust module.
 
 CI installs the minimum supported Emacs 29.1 explicitly and also tests a newer distribution version.
 Both jobs run ERT first with the Lisp fallback and then with the Rust module.
+Branch pushes and pull requests skip CI when all changes are confined
+to README files, ~AGENTS.md~, ~Screenshots/~ or ~docs/~.  Lisp-only
+changes still run both jobs and check the package and module versions.
+You can also run ~ci~ manually from the Actions tab.
 
 * Prebuilt Release Assets
 
-The GitHub Actions workflow in ~.github/workflows/prebuilt-modules.yml~ runs
-automatically after every push to ~main~.  It builds modules named
+The ~prebuilt-modules~ workflow runs on pushes to ~main~ that change
+Rust sources, dependencies, build settings, dictionary or normalization
+data, license files, the module smoke test or release automation.
+For other changes, you can run the workflow manually from the Actions
+tab with the tag matching the Cargo version.
+
+It builds modules named
 ~nucleo-completion-module-<target-triple>.<extension>~ plus matching
 ~.sha256~ and ~.licenses.txt~ files for:
 
@@ -314,7 +323,7 @@ version, for example ~v0.1.27~.  The release includes the four modules, their
 checksums, and license notices.  The module installer downloads these published
 Release assets, so no manual release step is needed for a new package version.
 
-Each version has a fixed tag and published assets.  Later pushes with the same
+Each version has a fixed tag and published assets.  Later builds with the same
 version still produce Actions artifacts but leave an existing published release
 unchanged.  When preparing a new module release, update ~Cargo.toml~ and
 ~Cargo.lock~, the Lisp package version header, and

@@ -5,7 +5,17 @@ permissions:
 
 on:
   push:
+    paths-ignore:
+      - '**/README.*'
+      - 'AGENTS.md'
+      - 'Screenshots/**'
+      - 'docs/**'
   pull_request:
+    paths-ignore:
+      - '**/README.*'
+      - 'AGENTS.md'
+      - 'Screenshots/**'
+      - 'docs/**'
   workflow_dispatch:
 
 jobs:
@@ -35,6 +45,10 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy
+
+      - name: Validate package versions
+        if: matrix.emacs == 'distro'
+        run: bash .github/scripts/check-module-version.sh
 
       - name: Check Rust formatting
         run: cargo fmt --check
