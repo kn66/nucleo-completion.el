@@ -136,6 +136,33 @@
       (should (= 200 (length nucleo-completion-query-history)))
       (should (equal (funcall rank "alp") table)))))
 
+(ert-deftest nucleo-completion-query-history-clear-test ()
+  "Clearing learned choices restores ordinary ranking without disabling learning."
+  (with-temp-buffer
+    (let ((nucleo-completion-query-history-mode t)
+          (nucleo-completion-query-history nil)
+          (minibuffer-history '("unrelated"))
+          (rows '("alpa" "alpb")))
+      (nucleo-completion-all-completions "alp" rows)
+      (nucleo-completion--remember-choice nucleo-completion--saved-result "alpb")
+      (cl-letf (((symbol-function 'yes-or-no-p) #'ignore))
+        (should-error (call-interactively #'nucleo-completion-query-history-clear)
+                      :type 'user-error))
+      (should (equal (nucleo-completion-all-completions "alp" rows) '("alpb" "alpa")))
+      (cl-letf (((symbol-function 'yes-or-no-p) #'always))
+        (call-interactively #'nucleo-completion-query-history-clear))
+      (should-not nucleo-completion-query-history)
+      (should (equal (nucleo-completion-all-completions "alp" rows) rows))
+      (should (equal minibuffer-history '("unrelated")))
+      (should nucleo-completion-query-history-mode)
+      (cl-letf (((symbol-function 'yes-or-no-p)
+                 (lambda (&rest _) (ert-fail "Unexpected confirmation"))))
+        (call-interactively #'nucleo-completion-query-history-clear)
+        (nucleo-completion--remember-choice nucleo-completion--saved-result "alpb")
+        (should nucleo-completion-query-history)
+        (nucleo-completion-query-history-clear)
+        (should-not nucleo-completion-query-history)))))
+
 (ert-deftest nucleo-completion-query-history-recency-test ()
   "Promote each learned name once and keep duplicate rows in the list."
   (with-temp-buffer

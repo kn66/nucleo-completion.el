@@ -321,6 +321,19 @@ SETUP receives START, END, TABLE and PRED after the first ranking."
   completion)
 
 ;;;###autoload
+(defun nucleo-completion-query-history-clear (&optional prompt)
+  "Forget all learned selections without changing query history mode.
+Interactively, or when PROMPT is non-nil, ask before clearing a
+nonempty history and report the result."
+  (interactive (list t))
+  (if (null nucleo-completion-query-history)
+      (when prompt (message "Nucleo query history is already empty"))
+    (when (and prompt (not (yes-or-no-p "Clear all learned Nucleo selections? ")))
+      (user-error "Nucleo query history unchanged"))
+    (setq nucleo-completion-query-history nil)
+    (when prompt (message "Cleared Nucleo query history"))))
+
+;;;###autoload
 (define-minor-mode nucleo-completion-query-history-mode
   "Promote recent choices for nonempty input.
 Keep a literal match first, followed by choices for this exact input,

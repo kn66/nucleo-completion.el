@@ -535,8 +535,13 @@ and ordinary buffers use the major mode.  Sources sharing all
 these values share choices.  Minibuffers that disable history with ~t~
 are excluded.  The mode keeps the 200 most recent distinct combinations
 of source, input, and candidate in memory.  It does not configure
-Savehist.  To clear the history, evaluate
-~(setq nucleo-completion-query-history nil)~.
+Savehist.
+
+Run ~M-x nucleo-completion-query-history-clear~ to forget all learned
+selections across buffers.  The command asks for confirmation if there
+are entries to clear.  It leaves minibuffer and Corfu histories intact.
+If learning is enabled, Nucleo continues to learn new selections.
+Calling ~(nucleo-completion-query-history-clear)~ from Lisp skips confirmation.
 
 ** Corfu and Vertico Sorting
 
