@@ -192,7 +192,7 @@ To pin a release, set ~nucleo-completion-module-release-tag~ to a tag string
 before installing:
 
 #+begin_src emacs-lisp
-  (setq nucleo-completion-module-release-tag "v0.1.25")
+  (setq nucleo-completion-module-release-tag "v0.1.26")
 #+end_src
 
 Among installed releases, Emacs searches only the configured directory.
@@ -306,7 +306,7 @@ automatically after every push to ~main~.  It builds modules named
 
 After validation and all four platform-specific load checks succeed, the
 workflow automatically publishes a GitHub Release named after the Cargo package
-version, for example ~v0.1.25~.  The release includes the four modules, their
+version, for example ~v0.1.26~.  The release includes the four modules, their
 checksums, and license notices.  The module installer downloads these published
 Release assets, so no manual release step is needed for a new package version.
 
