@@ -20,7 +20,7 @@ jobs:
       release_tag: ${{ steps.versions.outputs.release_tag }}
 
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Check generated normalization tables
         run: |
@@ -110,7 +110,7 @@ jobs:
             target/release/libnucleo_completion_module.so
 
       - name: Upload Linux artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: nucleo-completion-x86_64-unknown-linux-gnu
           path: dist/*
@@ -135,7 +135,7 @@ jobs:
             library: nucleo_completion_module.dll
 
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - uses: dtolnay/rust-toolchain@stable
         with:
@@ -202,7 +202,7 @@ jobs:
             "target/${{ matrix.target }}/release/${{ matrix.library }}"
 
       - name: Upload artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: nucleo-completion-${{ matrix.target }}
           path: dist/*
@@ -219,10 +219,10 @@ jobs:
       cancel-in-progress: false
 
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Download prebuilt artifacts
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           pattern: nucleo-completion-*
           path: artifacts
