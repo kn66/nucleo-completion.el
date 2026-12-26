@@ -740,6 +740,10 @@ loading the package.
 
 Isearch expands readings for buffer text.  It uses literal matching if the
 module is missing or has an incompatible version.
+If you disable ~nucleo-completion-isearch-mode~ during a search, Isearch
+matches the current input and earlier inputs restored by Backspace
+literally.  For example, ~kensaku~ can then match only the typed text,
+even if it previously matched ~検索~.
 For a source checkout, run
 ~cargo build --release~ and restart Emacs to load the updated module.
 

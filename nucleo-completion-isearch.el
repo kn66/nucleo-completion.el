@@ -21,10 +21,51 @@
 (defvar nucleo-completion--isearch-regexp-cache nil
   "Most recent language regexp, shared by Isearch and lazy highlighting.")
 
+(defun nucleo-completion--isearch-recheck-literal ()
+  "Search literally from the current barrier, returning there on failure."
+  (goto-char isearch-barrier)
+  ;; Isearch falls back to the top of its stack on failure.  Give it
+  ;; the barrier without invoking another package's undo callback.
+  (let ((isearch-push-state-function nil)
+        isearch-cmds)
+    (setq isearch-success nil isearch-other-end nil isearch-match-data nil)
+    (isearch-push-state)
+    (if (string-empty-p isearch-string)
+        (setq isearch-success t)
+      (isearch-search))))
+
+(defun nucleo-completion--isearch-literal-state (state)
+  "Recompute a Nucleo STATE from its search barrier without expansion.
+Isearch restores point after calling the undo callback, so clearing
+the regexp function in that callback alone leaves a stale match."
+  (if (not (eq (isearch--state-word state) #'nucleo-completion--isearch-regexp))
+      state
+    (save-excursion
+      (let ((isearch-string (isearch--state-string state))
+            (isearch-message (isearch--state-message state))
+            (isearch-forward (isearch--state-forward state))
+            (isearch-barrier (isearch--state-barrier state))
+            (isearch-wrapped (isearch--state-wrapped state))
+            (isearch-case-fold-search (isearch--state-case-fold-search state))
+            (isearch-regexp-function nil)
+            (isearch-regexp nil)
+            (isearch-push-state-function (lambda () (isearch--state-pop-fun state)))
+            isearch-success isearch-other-end isearch-error isearch-match-data
+            isearch-just-started isearch-cmds)
+        (nucleo-completion--isearch-recheck-literal)
+        (isearch-push-state)
+        (car isearch-cmds)))))
+
 (defun nucleo-completion--isearch-restore-literal-searches ()
   "Restore literal search for Nucleo's current and saved Isearch queries."
+  (when (and isearch-mode isearch-cmds)
+    (setq isearch-cmds (mapcar #'nucleo-completion--isearch-literal-state isearch-cmds)))
   (when (eq isearch-regexp-function #'nucleo-completion--isearch-regexp)
-    (setq isearch-regexp-function nil))
+    (setq isearch-regexp-function nil)
+    (when (and isearch-mode isearch-cmds)
+      ;; A toggle can change the live mode without pushing a state.
+      (nucleo-completion--isearch-recheck-literal)
+      (isearch-update)))
   ;; Isearch treats an undefined expansion function as word search.
   ;; Literal entries explicitly store nil so recall resets the search mode.
   (setq search-ring
